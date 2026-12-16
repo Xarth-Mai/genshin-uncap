@@ -8,40 +8,31 @@ Small and native, supporting Windows and Linux (Wine / Steam Proton)
 
 ## Quick Start
 
-### Windows
-
 Download the latest version from [Releases](https://github.com/Xarth-Mai/genshin-uncap/releases)
-
-Start the game, then run `genshin-uncap.exe`. The program automatically detects `YuanShen.exe` or `GenshinImpact.exe` and unlocks the FPS limit to 120
-
-You can also launch the game directly through this program:
-
-```bat
-genshin-uncap.exe --game "C:\Games\Genshin Impact Game\YuanShen.exe" --fps 120
-```
 
 ### Linux — Wine / Steam Proton
 
-Set Steam's launch target to `genshin-uncap.exe`, keep the game's existing Proton version, and set Launch Options to:
+Set Steam's launch target to `genshin-uncap.exe`, keep the game's existing Proton version, and set Launch Options to
 
 ```text
-%command% --game "C:\Games\Genshin Impact Game\YuanShen.exe" --fps 120 --hidden
+%command% --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
 ```
 
-Steam's Target and Start In use Linux paths; `--game` uses a Windows path visible inside the Wine / Proton prefix
+Steam's Target and Start In use Linux paths. `--launcher` uses a Windows path visible inside the Wine / Proton prefix
+
+### Windows
+
+Run this command from the extracted folder, then start the game in the official launcher
+
+```bat
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120
+```
+
+If the game is already running, run `genshin-uncap.exe` without arguments to detect the active client and set the FPS limit to 120
 
 ### Official launcher mode
 
-Set `--launcher` to the installation directory containing `launcher.exe`. Use `--autostart 0` to open the official launcher and wait for the game, including while updating or installing. Use `--autostart 1` (default) to start the detected game directly. The direct mode searches the standard game directory, official installation registry and immediate subdirectories of `games`. Add `--game` to override the path; without it, launcher mode recognizes whichever supported client is actually started. Both clients are supported for discovery. Ambiguous direct paths require `--game`.
-
-On Steam / Proton, prefix the same arguments with `%command%`; both paths refer to Windows paths in the existing prefix.
-
-```text
-genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
-genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --game "D:\Games\Genshin Impact Game\YuanShen.exe" --autostart 1
-```
-
-The 7.3 locator is based on upstream source research; actual game and platform compatibility must be verified separately. Third-party FPS tools may violate game terms or trigger anti-cheat enforcement.
+Set `--launcher` to the installation directory containing `launcher.exe`. Use `--autostart 0` to open the official launcher and wait for the game, including while updating or installing. Use `--autostart 1` (default) to start the detected game directly. The direct mode searches the standard game directory, official installation registry and immediate subdirectories of `games`. Add `--game` to override the path; without it, launcher mode recognizes whichever supported client is actually started. Both clients are supported for discovery. Ambiguous direct paths require `--game`
 
 ## F10 Pause / Resume
 
@@ -110,6 +101,10 @@ The controller also exits automatically when the game exits
 The main tested setup is `YuanShen.exe` running through Steam Proton, including XWayland and native Wayland
 
 The program is distributed as a Windows x64 executable and runs through Wine / Proton on Linux
+
+## Usage risks
+
+Third-party FPS tools may violate game terms or trigger anti-cheat enforcement
 
 ## Building from Source
 

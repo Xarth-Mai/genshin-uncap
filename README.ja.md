@@ -8,40 +8,31 @@ Rust で書かれた、もうひとつの『原神』FPS 解放ツール
 
 ## クイックスタート
 
-### Windows
-
 [Releases](https://github.com/Xarth-Mai/genshin-uncap/releases) から最新版をダウンロードしてください
-
-先にゲームを起動してから `genshin-uncap.exe` を実行します。`YuanShen.exe` または `GenshinImpact.exe` を自動検出し、FPS 上限を 120 に解放します
-
-このプログラムからゲームを直接起動することもできます：
-
-```bat
-genshin-uncap.exe --game "C:\Games\Genshin Impact Game\YuanShen.exe" --fps 120
-```
 
 ### Linux — Wine / Steam Proton
 
-Steam の起動対象を `genshin-uncap.exe` に設定し、ゲームで使用している Proton のバージョンをそのまま使います。Launch Options に次を設定してください：
+Steam の起動対象を `genshin-uncap.exe` に設定し、ゲームで使用している Proton のバージョンをそのまま使います。Launch Options に次を設定してください
 
 ```text
-%command% --game "C:\Games\Genshin Impact Game\YuanShen.exe" --fps 120 --hidden
+%command% --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
 ```
 
-Steam の Target と Start In には Linux パスを指定します。`--game` には Wine / Proton prefix 内から見える Windows パスを指定します
+Steam の Target と Start In には Linux パスを指定します。`--launcher` には Wine / Proton prefix 内から見える Windows パスを指定します
+
+### Windows
+
+展開先のフォルダーで次のコマンドを実行し、公式ランチャーからゲームを起動します
+
+```bat
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120
+```
+
+ゲームがすでに起動している場合は、引数なしで `genshin-uncap.exe` を実行すると、ゲームを自動検出して FPS 上限を 120 に設定します
 
 ### 公式ランチャーモード
 
-`--launcher` に `launcher.exe` のあるインストールディレクトリを指定します。`--autostart 0` は公式ランチャーを起動し、インストールや更新中もゲームの起動を待ちます。`--autostart 1`（デフォルト）は検出したゲームを直接起動します。直接起動では標準ディレクトリ、公式インストール情報のレジストリ、`games` 直下のサブディレクトリを順に確認します。`--game` でゲームのパスを明示的に上書きできます。指定しない場合、ランチャーモードは実際に起動した対応クライアントを検出します。中国版とグローバル版のパスを検出でき、直接起動で候補が複数ある場合は `--game` を指定してください。
-
-Steam / Proton では同じ引数の前に `%command%` を付け、既存の prefix 内の Windows パスを指定してください。
-
-```text
-genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
-genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --game "D:\Games\Genshin Impact Game\YuanShen.exe" --autostart 1
-```
-
-7.3 のロケーターは上流のソースコードを参考にしており、実際のゲームと各プラットフォームの互換性は個別の検証が必要です。サードパーティーの FPS ツールはゲームの利用規約に抵触したり、アンチチートの対象になったりする可能性があります。
+`--launcher` に `launcher.exe` のあるインストールディレクトリを指定します。`--autostart 0` は公式ランチャーを起動し、インストールや更新中もゲームの起動を待ちます。`--autostart 1`（デフォルト）は検出したゲームを直接起動します。直接起動では標準ディレクトリ、公式インストール情報のレジストリ、`games` 直下のサブディレクトリを順に確認します。`--game` でゲームのパスを明示的に上書きできます。指定しない場合、ランチャーモードは実際に起動した対応クライアントを検出します。中国版とグローバル版のパスを検出でき、直接起動で候補が複数ある場合は `--game` を指定してください
 
 ## F10 で一時停止 / 再開
 
@@ -110,6 +101,10 @@ FPS 上限は 1 回の実行中は固定されます。変更する場合は、�
 現在の主なテスト環境は Steam Proton 経由で実行する `YuanShen.exe` で、XWayland とネイティブ Wayland を含みます
 
 プログラムは Windows x64 実行ファイルとして配布され、Linux では Wine / Proton 経由で実行します
+
+## 利用上の注意
+
+サードパーティーの FPS ツールはゲームの利用規約に抵触したり、アンチチートの対象になったりする可能性があります
 
 ## ソースからビルド
 

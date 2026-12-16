@@ -8,40 +8,31 @@
 
 ## 快速开始
 
-### Windows
-
 从 [Releases](https://github.com/Xarth-Mai/genshin-uncap/releases) 下载最新版本
-
-先启动游戏，再运行 `genshin-uncap.exe`。程序会自动检测 `YuanShen.exe` 或 `GenshinImpact.exe`，并将 FPS 上限解锁至 120
-
-也可以直接通过本程序启动游戏：
-
-```bat
-genshin-uncap.exe --game "C:\Games\Genshin Impact Game\YuanShen.exe" --fps 120
-```
 
 ### Linux — Wine / Steam Proton
 
-将 Steam 的启动目标设置为 `genshin-uncap.exe`，继续使用游戏原有的 Proton 版本，并在 Launch Options 中设置：
+将 Steam 的启动目标设置为 `genshin-uncap.exe`，继续使用游戏原有的 Proton 版本，并在 Launch Options 中设置
 
 ```text
-%command% --game "C:\Games\Genshin Impact Game\YuanShen.exe" --fps 120 --hidden
+%command% --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
 ```
 
-Steam 的 Target 和 Start In 使用 Linux 路径；`--game` 使用 Wine / Proton prefix 内可见的 Windows 路径
+Steam 的 Target 和 Start In 使用 Linux 路径。`--launcher` 使用 Wine / Proton prefix 内可见的 Windows 路径
+
+### Windows
+
+在解压目录中运行以下命令，然后在官方启动器中点击「开始游戏」
+
+```bat
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120
+```
+
+如果游戏已经启动，可直接运行 `genshin-uncap.exe`，无需参数。程序会自动检测游戏并将 FPS 上限设为 120
 
 ### 官方启动器模式
 
-`--launcher` 指定包含 `launcher.exe` 的启动器安装目录。`--autostart 0` 打开官方启动器并等待游戏，允许正常安装或更新；`--autostart 1`（默认）直接启动识别到的游戏。直接启动模式依次检查标准游戏目录、官方安装注册表及 `games` 的直接子目录。`--game` 可以显式覆盖游戏路径；未指定时，启动器模式以实际启动的受支持客户端为准。路径识别兼容国服和国际服，直接启动发现歧义时需要指定 `--game`。
-
-Steam / Proton 中在相同参数前添加 `%command%`，两个路径均使用原有 prefix 内的 Windows 路径。
-
-```text
-genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
-genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --game "D:\Games\Genshin Impact Game\YuanShen.exe" --autostart 1
-```
-
-7.3 定位规则参考上游源码，真实游戏及各平台兼容性需要独立验证。第三方 FPS 工具可能违反游戏服务条款或触发反作弊处理。
+`--launcher` 指定包含 `launcher.exe` 的启动器安装目录。`--autostart 0` 打开官方启动器并等待游戏，允许正常安装或更新；`--autostart 1`（默认）直接启动识别到的游戏。直接启动模式依次检查标准游戏目录、官方安装注册表及 `games` 的直接子目录。`--game` 可以显式覆盖游戏路径；未指定时，启动器模式以实际启动的受支持客户端为准。路径识别兼容国服和国际服，直接启动发现歧义时需要指定 `--game`
 
 ## F10 暂停 / 恢复
 
@@ -110,6 +101,10 @@ FPS 上限在一次运行期间保持固定。需要更换数值时，请使用�
 目前主要测试环境为通过 Steam Proton 运行的 `YuanShen.exe`，包括 XWayland 和原生 Wayland
 
 程序发布为 Windows x64 可执行文件，在 Linux 下通过 Wine / Proton 运行
+
+## 使用风险
+
+第三方 FPS 工具可能违反游戏服务条款或触发反作弊处理
 
 ## 从源码构建
 
