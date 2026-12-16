@@ -30,6 +30,19 @@ Steam の起動対象を `genshin-uncap.exe` に設定し、ゲームで使用�
 
 Steam の Target と Start In には Linux パスを指定します。`--game` には Wine / Proton prefix 内から見える Windows パスを指定します
 
+### 公式ランチャーモード
+
+`--launcher` に `launcher.exe` のあるインストールディレクトリを指定します。`--autostart 0` は公式ランチャーを起動し、インストールや更新中もゲームの起動を待ちます。`--autostart 1`（デフォルト）は検出したゲームを直接起動します。直接起動では標準ディレクトリ、公式インストール情報のレジストリ、`games` 直下のサブディレクトリを順に確認します。`--game` でゲームのパスを明示的に上書きできます。指定しない場合、ランチャーモードは実際に起動した対応クライアントを検出します。中国版とグローバル版のパスを検出でき、直接起動で候補が複数ある場合は `--game` を指定してください。
+
+Steam / Proton では同じ引数の前に `%command%` を付け、既存の prefix 内の Windows パスを指定してください。
+
+```text
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --game "D:\Games\Genshin Impact Game\YuanShen.exe" --autostart 1
+```
+
+7.3 のロケーターは上流のソースコードを参考にしており、実際のゲームと各プラットフォームの互換性は個別の検証が必要です。サードパーティーの FPS ツールはゲームの利用規約に抵触したり、アンチチートの対象になったりする可能性があります。
+
 ## F10 で一時停止 / 再開
 
 ゲームがフォーカスされている状態で F10 を押すと、FPS 制御を一時停止または再開できます
@@ -40,13 +53,15 @@ Steam の Target と Start In には Linux パスを指定します。`--game` �
 
 | オプション | 説明 |
 | --- | --- |
-| `--game <path>` | 起動するゲーム実行ファイルを指定します。省略時は `YuanShen.exe` / `GenshinImpact.exe` を自動検出または待機します |
+| `--launcher <directory>` | 公式ランチャーのインストールディレクトリ |
+| `--game <path>` | ゲーム実行ファイルを明示的に指定し、自動検出を上書きします。両方のパスを省略すると `YuanShen.exe` / `GenshinImpact.exe` を検出または待機します |
+| `--autostart <0\|1>` | `0` は公式ランチャーを起動して待機、`1` はゲームを直接起動（デフォルト） |
 | `--fps <1..120>` | FPS 上限。デフォルトは 120 |
-| `--hidden` | コントローラーのウィンドウを隠し、ログを `%LOCALAPPDATA%\genshin-uncap\` に保存します。`--game` なしでは無視されます |
+| `--hidden` | コントローラーのウィンドウを隠し、ログを `%LOCALAPPDATA%\genshin-uncap\` に保存します。`--game` と `--launcher` の両方を省略すると無視されます |
 | `--probe` | 現在のゲームバージョンを認識できるか確認します。ゲームメモリは変更しません |
 | `--help`, `-h` | ヘルプを表示します |
 | `--version`, `-V` | バージョンとビルド情報を表示します |
-| `-- <arguments...>` | ゲーム起動時、後続の引数をそのままゲームへ渡します。`--game` なしでは無視されます |
+| `-- <arguments...>` | ゲームを直接起動する場合のみ後続の引数をそのまま渡します |
 
 ## FAQ
 

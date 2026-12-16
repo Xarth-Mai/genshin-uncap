@@ -314,6 +314,46 @@ impl Drop for Session {
     }
 }
 
+#[test]
+fn launcher_waits_for_actual_game_and_probe_never_writes() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let suffix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("genshin-uncap-launcher-{}-{suffix}", std::process::id()));
+    let install = root.join("custom games");
+    fs::create_dir_all(&install).unwrap();
+    let examples = Path::new(CONTROLLER).parent().unwrap().join("examples");
+    let game = install.join("YuanShen.exe");
+    fs::copy(examples.join("fake_game.exe"), &game).unwrap();
+    fs::copy(examples.join("fake_launcher.exe"), root.join("launcher.exe")).unwrap();
+    let report = root.join("report.txt");
+    let reset = root.join("reset.signal");
+    let exit = root.join("exit.signal");
+    let log = root.join("controller.log");
+    let output = File::create(&log).unwrap();
+    let child = Command::new(CONTROLLER)
+        .arg("--launcher").arg(&root)
+        .args(["--autostart", "0", "--probe"])
+        .arg("--game").arg(&game)
+        .env("GENSHIN_UNCAP_FIXTURE_GAME", &game)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn().unwrap();
+    let mut session = Session { root, game, report, reset, exit, log, child };
+    wait_until(|| session.root.join("launcher.started").exists(), "official launcher started");
+    sleep(Duration::from_millis(300));
+    assert!(!session.report.exists());
+    assert!(session.child.try_wait().unwrap().is_none());
+    fs::write(session.root.join("launch.signal"), []).unwrap();
+    assert!(session.finished().success());
+    let log = fs::read_to_string(&session.log).unwrap();
+    assert!(log.contains("PROBE COMPLETE: zero writes"), "{log}");
+    assert!(!log.contains("WRITING:"), "{log}");
+    assert!(session.samples().iter().all(|&fps| fps == 60));
+    session.stop_game();
+}
+
 fn fixture_key(window: HWND, pid: u32, key: u16, down: bool) -> bool {
     if down {
         let mut owner = 0;

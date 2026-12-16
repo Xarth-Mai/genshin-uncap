@@ -30,6 +30,19 @@ genshin-uncap.exe --game "C:\Games\Genshin Impact Game\YuanShen.exe" --fps 120
 
 Steam 的 Target 和 Start In 使用 Linux 路径；`--game` 使用 Wine / Proton prefix 内可见的 Windows 路径
 
+### 官方启动器模式
+
+`--launcher` 指定包含 `launcher.exe` 的启动器安装目录。`--autostart 0` 打开官方启动器并等待游戏，允许正常安装或更新；`--autostart 1`（默认）直接启动识别到的游戏。直接启动模式依次检查标准游戏目录、官方安装注册表及 `games` 的直接子目录。`--game` 可以显式覆盖游戏路径；未指定时，启动器模式以实际启动的受支持客户端为准。路径识别兼容国服和国际服，直接启动发现歧义时需要指定 `--game`。
+
+Steam / Proton 中在相同参数前添加 `%command%`，两个路径均使用原有 prefix 内的 Windows 路径。
+
+```text
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --game "D:\Games\Genshin Impact Game\YuanShen.exe" --autostart 1
+```
+
+7.3 定位规则参考上游源码，真实游戏及各平台兼容性需要独立验证。第三方 FPS 工具可能违反游戏服务条款或触发反作弊处理。
+
 ## F10 暂停 / 恢复
 
 游戏处于焦点状态时，按 F10 可以暂停或恢复 FPS 控制
@@ -40,13 +53,15 @@ Steam 的 Target 和 Start In 使用 Linux 路径；`--game` 使用 Wine / Proto
 
 | 选项 | 说明 |
 | --- | --- |
-| `--game <path>` | 指定要启动的游戏可执行文件；省略时自动检测或等待 `YuanShen.exe` / `GenshinImpact.exe` |
+| `--launcher <directory>` | 官方启动器安装目录 |
+| `--game <path>` | 显式指定游戏可执行文件，覆盖自动发现；两个路径均省略时检测或等待 `YuanShen.exe` / `GenshinImpact.exe` |
+| `--autostart <0\|1>` | `0` 打开官方启动器并等待；`1` 直接启动游戏（默认） |
 | `--fps <1..120>` | 设置 FPS 上限，默认 120 |
-| `--hidden` | 隐藏控制器窗口，并将日志写入 `%LOCALAPPDATA%\genshin-uncap\`；未指定 `--game` 时忽略 |
+| `--hidden` | 隐藏控制器窗口，并将日志写入 `%LOCALAPPDATA%\genshin-uncap\`；未指定 `--game` 或 `--launcher` 时忽略 |
 | `--probe` | 检查当前游戏版本是否可识别，但不修改游戏内存 |
 | `--help`, `-h` | 显示帮助 |
 | `--version`, `-V` | 显示版本和构建信息 |
-| `-- <arguments...>` | 启动游戏时，将后续参数原样传递给游戏；未指定 `--game` 时忽略 |
+| `-- <arguments...>` | 仅在直接启动游戏时将后续参数原样传递 |
 
 ## FAQ
 

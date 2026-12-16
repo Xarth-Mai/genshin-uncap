@@ -521,6 +521,11 @@ fn wait_for_game(expected: Option<&Path>, rights: u32, output: &mut Output)
             if expected.is_some_and(|path| !discovery::same_path(path, &actual)) {
                 continue;
             }
+            if expected.is_none() && !actual.file_name().is_some_and(|name| {
+                GAME_NAMES.iter().any(|candidate| name.to_string_lossy().eq_ignore_ascii_case(candidate))
+            }) {
+                return Err(format!("module identity mismatch: {actual:?}"));
+            }
             found.push((actual, pid, query));
         }
         if found.len() > 1 {
@@ -528,8 +533,12 @@ fn wait_for_game(expected: Option<&Path>, rights: u32, output: &mut Output)
         }
         if let Some((actual, pid, query)) = found.pop() {
             let raw = unsafe { OpenProcess(rights, 0, pid) };
-            if raw.is_null() && !live(&query)? {
-                continue;
+            if raw.is_null() {
+                let failure = error("open existing game process");
+                if !live(&query)? {
+                    continue;
+                }
+                return Err(failure);
             }
             let process = Handle::new(raw, "open existing game process")?;
             if !live(&query)? || !live(&process)? {
@@ -584,7 +593,7 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         let Some((game, pid, process)) = wait_for_game(explicit.as_deref(), rights, output)? else {
             return Ok(());
         };
-        (Some(game), pid, process)
+        (game, pid, process)
     } else if explicit.is_some() || root.is_some() {
         let game = if let Some(game) = explicit {
             game
@@ -607,7 +616,7 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         let process = Handle::new(unsafe { OpenProcess(rights, 0, pid) }, "open child process")?;
         drop(child);
         output.line(format_args!("Launched Win32 PID={pid}; waiting for module"))?;
-        (Some(game), pid, process)
+        (game, pid, process)
     } else {
         output.line(format_args!("Waiting for YuanShen.exe or GenshinImpact.exe; target={} FPS; probe={}", options.fps, options.probe))?;
         if !options.args.is_empty() {
@@ -616,7 +625,7 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         let Some((game, pid, process)) = wait_for_game(None, rights, output)? else {
             return Ok(());
         };
-        (Some(game), pid, process)
+        (game, pid, process)
     };
     let deadline = Instant::now() + INIT_TIMEOUT;
     let (base, size) = loop {
@@ -624,16 +633,7 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             output.line(format_args!("Cancelled during initialization"))?;
             return Ok(());
         }
-        if let Some((actual, base, size)) = base_module(&process, pid, game.as_deref())? {
-            if game.is_none()
-                && !actual.file_name().is_some_and(|name| {
-                    GAME_NAMES
-                        .iter()
-                        .any(|candidate| name.to_string_lossy().eq_ignore_ascii_case(candidate))
-                })
-            {
-                return Err(format!("module identity mismatch: {actual:?}"));
-            }
+        if let Some((_, base, size)) = base_module(&process, pid, Some(&game))? {
             break (base, size);
         }
         if Instant::now() >= deadline {

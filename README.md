@@ -30,6 +30,19 @@ Set Steam's launch target to `genshin-uncap.exe`, keep the game's existing Proto
 
 Steam's Target and Start In use Linux paths; `--game` uses a Windows path visible inside the Wine / Proton prefix
 
+### Official launcher mode
+
+Set `--launcher` to the installation directory containing `launcher.exe`. Use `--autostart 0` to open the official launcher and wait for the game, including while updating or installing. Use `--autostart 1` (default) to start the detected game directly. The direct mode searches the standard game directory, official installation registry and immediate subdirectories of `games`. Add `--game` to override the path; without it, launcher mode recognizes whichever supported client is actually started. Both clients are supported for discovery. Ambiguous direct paths require `--game`.
+
+On Steam / Proton, prefix the same arguments with `%command%`; both paths refer to Windows paths in the existing prefix.
+
+```text
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --autostart 0 --fps 120 --hidden
+genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --game "D:\Games\Genshin Impact Game\YuanShen.exe" --autostart 1
+```
+
+The 7.3 locator is based on upstream source research; actual game and platform compatibility must be verified separately. Third-party FPS tools may violate game terms or trigger anti-cheat enforcement.
+
 ## F10 Pause / Resume
 
 Press F10 while the game is focused to pause or resume FPS control
@@ -40,13 +53,15 @@ Pausing restores the original FPS value from the start of the session; pressing 
 
 | Option | Description |
 | --- | --- |
-| `--game <path>` | Game executable to launch; omit to detect or wait for `YuanShen.exe` / `GenshinImpact.exe` |
+| `--launcher <directory>` | Official launcher installation directory |
+| `--game <path>` | Explicit game executable; overrides discovery. With neither path, detect or wait for `YuanShen.exe` / `GenshinImpact.exe` |
+| `--autostart <0\|1>` | `0` opens the official launcher and waits; `1` launches the game directly (default) |
 | `--fps <1..120>` | Set the FPS limit; default: 120 |
-| `--hidden` | Hide the controller window and write logs to `%LOCALAPPDATA%\genshin-uncap\`; ignored without `--game` |
+| `--hidden` | Hide the controller window and write logs to `%LOCALAPPDATA%\genshin-uncap\`; ignored without `--game` or `--launcher` |
 | `--probe` | Check whether the current game version can be recognized without modifying game memory |
 | `--help`, `-h` | Show help |
 | `--version`, `-V` | Show version and build information |
-| `-- <arguments...>` | Forward the remaining arguments unchanged when launching the game; ignored without `--game` |
+| `-- <arguments...>` | Forward remaining arguments unchanged only in direct game launch mode |
 
 ## FAQ
 
