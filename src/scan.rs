@@ -1,5 +1,7 @@
 pub const PE_HEADER_LIMIT: usize = 1024 * 1024;
 pub const PATTERN_LEN: usize = 10;
+pub const GETTER_SETTER_LEN: usize = 23;
+const MAX_PATTERN_LEN: usize = GETTER_SETTER_LEN;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Section {
@@ -115,57 +117,99 @@ pub fn parse_pe(headers: &[u8]) -> Result<Image, String> {
     Ok(Image { size, sections })
 }
 
-fn matches_pattern(window: &[u8]) -> bool {
-    window[0] == 0x8b
+fn matches_legacy(window: &[u8]) -> bool {
+    window.len() >= PATTERN_LEN
+        && window[0] == 0x8b
         && window[1] == 0x0d
         && window[6] == 0xeb
         && window[8] == 0x33
         && window[9] == 0xc0
 }
 
-pub fn pattern_offsets(data: &[u8]) -> Vec<usize> {
-    data.windows(PATTERN_LEN)
-        .enumerate()
-        .filter_map(|(offset, window)| matches_pattern(window).then_some(offset))
-        .collect()
+fn matches_getter_setter(window: &[u8]) -> bool {
+    window.len() >= GETTER_SETTER_LEN
+        && window[0..2] == [0x8b, 0x05]
+        && window[6] == 0xc3
+        && window[7..16] == [0xcc; 9]
+        && window[16..18] == [0x89, 0x0d]
+        && window[22] == 0xc3
 }
 
-pub fn fps_address(instruction: usize, instruction_bytes: &[u8]) -> Result<usize, String> {
-    let window = instruction_bytes
-        .get(..PATTERN_LEN)
-        .filter(|window| matches_pattern(window))
-        .ok_or("FPS instruction signature mismatch")?;
-    let displacement = i32::from_le_bytes(bytes(window, 2)?) as isize;
+pub fn evidence_len(prefix: &[u8]) -> Result<usize, String> {
+    match prefix.get(..2) {
+        Some([0x8b, 0x0d]) => Ok(PATTERN_LEN),
+        Some([0x8b, 0x05]) => Ok(GETTER_SETTER_LEN),
+        _ => Err("FPS instruction signature mismatch".into()),
+    }
+}
+
+fn scan_hits(data: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    data.iter().enumerate().filter_map(|(offset, &byte)| {
+        if byte != 0x8b {
+            return None;
+        }
+        let window = &data[offset..];
+        if matches_legacy(window) {
+            Some((offset, PATTERN_LEN))
+        } else if matches_getter_setter(window) {
+            Some((offset, GETTER_SETTER_LEN))
+        } else {
+            None
+        }
+    })
+}
+
+pub fn pattern_offsets(data: &[u8]) -> Vec<usize> {
+    scan_hits(data).map(|(offset, _)| offset).collect()
+}
+
+fn rip_address(instruction: usize, displacement: i32) -> Result<usize, String> {
     instruction
         .checked_add(6)
-        .and_then(|next| next.checked_add_signed(displacement))
+        .and_then(|next| next.checked_add_signed(displacement as isize))
         .ok_or_else(|| "FPS address overflow".into())
+}
+
+pub fn fps_address(instruction: usize, evidence: &[u8]) -> Result<usize, String> {
+    if matches_legacy(evidence) {
+        return rip_address(instruction, i32::from_le_bytes(bytes(evidence, 2)?));
+    }
+    if matches_getter_setter(evidence) {
+        let getter = rip_address(instruction, i32::from_le_bytes(bytes(evidence, 2)?))?;
+        let setter_instruction = instruction.checked_add(16).ok_or("setter address overflow")?;
+        let setter = rip_address(setter_instruction, i32::from_le_bytes(bytes(evidence, 18)?))?;
+        if getter != setter {
+            return Err("FPS getter and setter disagree; refusing writes".into());
+        }
+        return Ok(getter);
+    }
+    Err("FPS instruction signature mismatch".into())
 }
 
 #[derive(Default)]
 pub struct PatternScanner {
     next: Option<usize>,
-    tail: Vec<u8>,
+    buffer: Vec<u8>,
 }
 
 impl PatternScanner {
     pub fn feed(&mut self, address: usize, data: &[u8]) -> Result<Vec<usize>, String> {
-        let next = address
-            .checked_add(data.len())
-            .ok_or("scan region address overflow")?;
+        let next = address.checked_add(data.len()).ok_or("scan region address overflow")?;
         if self.next != Some(address) {
-            self.tail.clear();
+            self.buffer.clear();
         }
-        let start = address
-            .checked_sub(self.tail.len())
-            .ok_or("scan overlap address underflow")?;
-        let mut buffer = std::mem::take(&mut self.tail);
-        buffer.extend_from_slice(data);
-        let matches = pattern_offsets(&buffer)
-            .into_iter()
-            .map(|offset| start + offset)
+        let overlap = self.buffer.len();
+        let start = address.checked_sub(overlap).ok_or("scan overlap address underflow")?;
+        self.buffer.extend_from_slice(data);
+        let matches = scan_hits(&self.buffer)
+            // The longer overlap must not report a previously completed legacy hit again.
+            .filter(|(offset, len)| offset + len > overlap)
+            .map(|(offset, _)| start + offset)
             .collect();
-        self.tail = buffer[buffer.len().saturating_sub(PATTERN_LEN - 1)..].to_vec();
+        let keep = self.buffer.len().min(MAX_PATTERN_LEN - 1);
+        let tail = self.buffer.len() - keep;
+        self.buffer.copy_within(tail.., 0);
+        self.buffer.truncate(keep);
         self.next = Some(next);
         Ok(matches)
     }
@@ -295,6 +339,64 @@ mod tests {
             assert_eq!(found, if offset == 9 { vec![100] } else { vec![] });
         }
         assert!(scanner.feed(usize::MAX, &[0]).is_err());
+    }
+
+    fn getter_setter() -> [u8; GETTER_SETTER_LEN] {
+        let mut data = [0xcc; GETTER_SETTER_LEN];
+        data[..2].copy_from_slice(&[0x8b, 0x05]);
+        data[2..6].copy_from_slice(&100i32.to_le_bytes());
+        data[6] = 0xc3;
+        data[16..18].copy_from_slice(&[0x89, 0x0d]);
+        data[18..22].copy_from_slice(&84i32.to_le_bytes());
+        data[22] = 0xc3;
+        data
+    }
+
+    #[test]
+    fn getter_setter_requires_matching_signed_addresses_and_complete_evidence() {
+        let mut data = getter_setter();
+        assert_eq!(pattern_offsets(&data), [0]);
+        assert_eq!(evidence_len(&data), Ok(GETTER_SETTER_LEN));
+        assert_eq!(fps_address(100, &data), Ok(206));
+        for len in 0..GETTER_SETTER_LEN {
+            assert!(fps_address(100, &data[..len]).is_err());
+            assert!(pattern_offsets(&data[..len]).is_empty());
+        }
+        data[18..22].copy_from_slice(&83i32.to_le_bytes());
+        assert!(fps_address(100, &data).is_err());
+        data[2..6].copy_from_slice(&(-20i32).to_le_bytes());
+        data[18..22].copy_from_slice(&(-36i32).to_le_bytes());
+        assert_eq!(fps_address(100, &data), Ok(86));
+        assert!(fps_address(0, &data).is_err());
+        assert!(fps_address(usize::MAX - 15, &data).is_err());
+        data[7] = 0x90;
+        assert!(pattern_offsets(&data).is_empty());
+    }
+
+    #[test]
+    fn mixed_patterns_across_every_chunk_boundary_are_reported_once() {
+        let mut data = MATCH.to_vec();
+        data.extend_from_slice(&getter_setter());
+        data.extend_from_slice(&MATCH);
+        let expected = vec![100, 110, 133];
+        for split in 0..=data.len() {
+            let mut scanner = PatternScanner::default();
+            let mut found = scanner.feed(100, &data[..split]).unwrap();
+            found.extend(scanner.feed(100 + split, &data[split..]).unwrap());
+            found.sort_unstable();
+            assert_eq!(found, expected, "split {split}");
+            assert!(scanner.feed(100 + data.len(), &[]).unwrap().is_empty());
+        }
+        let mut scanner = PatternScanner::default();
+        let mut found = Vec::new();
+        for (offset, byte) in data.iter().enumerate() {
+            found.extend(scanner.feed(100 + offset, &[*byte]).unwrap());
+        }
+        assert_eq!(found, expected);
+        let mut gap = PatternScanner::default();
+        let pattern = getter_setter();
+        assert!(gap.feed(100, &pattern[..15]).unwrap().is_empty());
+        assert!(gap.feed(116, &pattern[15..]).unwrap().is_empty());
     }
 
     #[test]

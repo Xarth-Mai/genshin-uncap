@@ -241,11 +241,17 @@ fn readable(info: &MEMORY_BASIC_INFORMATION) -> bool {
         )
 }
 fn read(process: &Handle, address: usize, size: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0; size];
+    read_into(process, address, &mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_into(process: &Handle, address: usize, bytes: &mut [u8]) -> Result<(), String> {
+    let size = bytes.len();
     if !running(process)? {
         return Err("read cancelled or game exited".into());
     }
     address.checked_add(size).ok_or("read address overflow")?;
-    let mut bytes = vec![0; size];
     let mut count = 0;
     // SAFETY: The owned process handle remains live for this synchronous call;
     // bytes has size writable bytes and count is a valid output pointer
@@ -267,7 +273,7 @@ fn read(process: &Handle, address: usize, size: usize) -> Result<Vec<u8>, String
     if count != size {
         return Err(format!("partial read at {address:#x}: {count}/{size}"));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn write(process: &Handle, address: usize, bytes: &[u8]) -> Result<(), String> {
@@ -360,7 +366,10 @@ fn locate(
         .checked_add(section.size as usize)
         .ok_or("section end overflow")?;
     let mut scanner = scan::PatternScanner::default();
+    let mut buffer = Vec::new();
     let mut candidates = BTreeMap::new();
+    let started = Instant::now();
+    let mut chunks = 0;
     while cursor < end {
         if Instant::now() >= deadline {
             return Err("scan initialization deadline exceeded".into());
@@ -375,13 +384,20 @@ fn locate(
         let region_end = (info.BaseAddress as usize)
             .checked_add(info.RegionSize)
             .ok_or("region overflow")?;
-        let chunk_end = region_end.min(end).min(cursor.saturating_add(64 * 1024));
+        let chunk_end = region_end.min(end).min(cursor.saturating_add(1024 * 1024));
         if chunk_end <= cursor {
             return Err("non-progressing memory region".into());
         }
-        let bytes = read(process, cursor, chunk_end - cursor)?;
-        for instruction in scanner.feed(cursor, &bytes)? {
-            let evidence = read(process, instruction, scan::PATTERN_LEN)?;
+        buffer.resize(chunk_end - cursor, 0);
+        read_into(process, cursor, &mut buffer)?;
+        chunks += 1;
+        for instruction in scanner.feed(cursor, &buffer)? {
+            if Instant::now() >= deadline {
+                return Err("scan initialization deadline exceeded".into());
+            }
+            let prefix = read(process, instruction, 2)?;
+            let evidence = read(process, instruction, scan::evidence_len(&prefix)?)?;
+            let kind = if evidence.len() == scan::GETTER_SETTER_LEN { "GetterSetter" } else { "Legacy" };
             let address = scan::fps_address(instruction, &evidence)?;
             let rva = address.checked_sub(base).ok_or("candidate before module")?;
             let candidate_end = rva.checked_add(4).ok_or("candidate overflow")?;
@@ -397,7 +413,7 @@ fn locate(
             }
             validate_page(process, base, address)?;
             output.line(format_args!(
-                "Candidate: instruction={instruction:#x}, FPS={address:#x}, bytes={evidence:02x?}"
+                "Candidate: locator={kind}, instruction={instruction:#x}, FPS={address:#x}, bytes={evidence:02x?}"
             ))?;
             candidates.entry(address).or_insert(Candidate {
                 address,
@@ -410,6 +426,10 @@ fn locate(
         }
         cursor = chunk_end;
     }
+    if Instant::now() >= deadline {
+        return Err("scan initialization deadline exceeded".into());
+    }
+    output.line(format_args!("Scan complete: {chunks} chunks, {} ms, {} unique candidate(s)", started.elapsed().as_millis(), candidates.len()))?;
     Ok(candidates.into_values().next())
 }
 
@@ -623,16 +643,22 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
     };
     output.line(format_args!("Module: base={base:#x}, image_size={size:#x}"))?;
     let mut pending_logged = false;
+    let mut completed_scans = 0;
     let candidate = loop {
         if !initializing(&process)? {
             output.line(format_args!("Cancelled during initialization"))?;
             return Ok(());
         }
-        if let Some(candidate) = locate(&process, base, size, deadline, output)? {
-            break candidate;
-        }
         if Instant::now() >= deadline {
-            return Err("locate timeout: no FPS candidate; unsupported game build".into());
+            return Err(format!("locate timeout: no FPS candidate after {completed_scans} full scan(s); unsupported game build"));
+        }
+        match locate(&process, base, size, deadline, output) {
+            Ok(Some(candidate)) => break candidate,
+            Ok(None) => completed_scans += 1,
+            Err(error) if error == "scan initialization deadline exceeded" && completed_scans > 0 => {
+                return Err(format!("{error}; {completed_scans} prior complete scan(s) found no FPS candidate"));
+            }
+            Err(error) => return Err(error),
         }
         if !pending_logged {
             output.line(format_args!(
@@ -640,7 +666,7 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             ))?;
             pending_logged = true;
         }
-        wait(&process, Duration::from_secs(1))?;
+        wait(&process, Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())))?;
     };
     let mut last = None;
     let mut valid_since = None;
@@ -664,13 +690,13 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             };
             last = Some(observed);
         }
-        if valid_since.is_some_and(|since| since.elapsed() >= PERIOD) {
-            break observed;
-        }
         if Instant::now() >= deadline {
             return Err(format!(
                 "FPS initialization timeout: unverified or unstable value {observed}; zero writes"
             ));
+        }
+        if valid_since.is_some_and(|since| since.elapsed() >= PERIOD) {
+            break observed;
         }
         wait(&process, Duration::from_millis(100))?;
     };
