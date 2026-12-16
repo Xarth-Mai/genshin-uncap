@@ -1,6 +1,7 @@
 use crate::{
     cli::Options,
     control::{Control, PERIOD},
+    discovery::{self, GAME_NAMES},
     hotkey::F10Edge,
     output::Output,
     scan,
@@ -29,7 +30,6 @@ use windows_sys::Win32::{
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 const INPUT_PERIOD: Duration = Duration::from_millis(20);
-const AUTO_GAME_NAMES: [&str; 2] = ["YuanShen.exe", "GenshinImpact.exe"];
 static STOP: AtomicBool = AtomicBool::new(false);
 
 fn error(stage: &str) -> String {
@@ -161,6 +161,16 @@ fn game_processes(names: &[&str]) -> Result<Vec<u32>, String> {
     Ok(processes)
 }
 
+fn process_path(process: &Handle) -> Result<PathBuf, String> {
+    let mut path = vec![0_u16; 32768];
+    let mut length = path.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) } == 0 {
+        return Err(error("process image path"));
+    }
+    let path = OsString::from_wide(&path[..length as usize]);
+    std::fs::canonicalize(&path).map_err(|e| format!("module identity {path:?}: {e}"))
+}
+
 fn base_module(
     process: &Handle,
     pid: u32,
@@ -189,20 +199,9 @@ fn base_module(
         return Err(error("first module"));
     }
     // Toolhelp's loader path is not necessarily a Win32 filesystem path
-    let mut path = vec![0_u16; 32768];
-    let mut length = path.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) } == 0 {
-        return Err(error("process image path"));
-    }
-    let path = OsString::from_wide(&path[..length as usize]);
-    let actual =
-        std::fs::canonicalize(&path).map_err(|e| format!("module identity {path:?}: {e}"))?;
+    let actual = process_path(process)?;
     if let Some(expected) = expected {
-        if !actual
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
-        {
+        if !discovery::same_path(&actual, expected) {
             return Err(format!("module identity mismatch: {actual:?}"));
         }
     }
@@ -461,6 +460,71 @@ pub fn run(options: Options, output: &mut Output) -> Result<(), String> {
     }
 }
 
+fn launch(path: &Path, args: &[OsString]) -> Result<std::process::Child, String> {
+    Command::new(path)
+        .args(args)
+        .current_dir(path.parent().ok_or("executable directory missing")?)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("launch {path:?}: {e}"))
+}
+
+fn wait_for_game(expected: Option<&Path>, rights: u32, output: &mut Output)
+    -> Result<Option<(PathBuf, u32, Handle)>, String>
+{
+    let expected_name = expected.and_then(Path::file_name).map(|name| name.to_string_lossy());
+    let names = expected_name.as_ref().map(|name| [name.as_ref()]);
+    let names: &[&str] = names.as_ref().map_or(&GAME_NAMES[..], |names| &names[..]);
+    loop {
+        if STOP.load(Ordering::SeqCst) {
+            output.line(format_args!("Cancelled while waiting for game"))?;
+            return Ok(None);
+        }
+        let mut found = Vec::new();
+        for pid in game_processes(names)? {
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+            if raw.is_null() && unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+                continue;
+            }
+            let query = Handle::new(raw, "query game process")?;
+            if !live(&query)? {
+                continue;
+            }
+            let actual = match process_path(&query) {
+                Ok(path) => path,
+                Err(_) if !live(&query)? => continue,
+                Err(error) => return Err(error),
+            };
+            if expected.is_some_and(|path| !discovery::same_path(path, &actual)) {
+                continue;
+            }
+            found.push((actual, pid, query));
+        }
+        if found.len() > 1 {
+            return Err("multiple supported game processes are running; close the extra game".into());
+        }
+        if let Some((actual, pid, query)) = found.pop() {
+            let raw = unsafe { OpenProcess(rights, 0, pid) };
+            if raw.is_null() && !live(&query)? {
+                continue;
+            }
+            let process = Handle::new(raw, "open existing game process")?;
+            if !live(&query)? || !live(&process)? {
+                continue;
+            }
+            if !discovery::same_path(&process_path(&process)?, &actual) {
+                return Err("game process identity changed while attaching".into());
+            }
+            output.line(format_args!("Attached to Win32 PID={pid}; game={actual:?}; waiting for module"))?;
+            return Ok(Some((actual, pid, process)));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
     let name = windows_sys::core::w!("Local\\genshin-uncap-v1-controller");
     let mutex = unsafe { CreateMutexW(null(), 0, name) };
@@ -477,75 +541,62 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         } else {
             PROCESS_VM_WRITE | PROCESS_VM_OPERATION
         };
-    let (game, pid, process) = match options.game {
-        Some(path) => {
-            let game = std::fs::canonicalize(&path).map_err(|e| format!("game path: {e}"))?;
-            if !game.is_file() {
-                return Err("game path is not a file".into());
-            }
-            let name = game.file_name().ok_or("game path has no filename")?;
-            let name = name.to_string_lossy();
-            if !game_processes(&[name.as_ref()])?.is_empty() {
-                return Err("game is already running; close it before starting this tool".into());
-            }
-            if STOP.load(Ordering::SeqCst) {
-                output.line(format_args!("Cancelled before launch"))?;
-                return Ok(());
-            }
-            output.line(format_args!(
-                "Launching: {game:?}; target={} FPS; probe={}",
-                options.fps, options.probe
-            ))?;
-            // The child must not share our console; closing this window must leave it alive
-            let child = Command::new(&game)
-                .args(&options.args)
-                .current_dir(game.parent().ok_or("game directory missing")?)
-                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("launch: {e}"))?;
-            let pid = child.id();
-            let process =
-                Handle::new(unsafe { OpenProcess(rights, 0, pid) }, "open child process")?;
-            drop(child);
-            output.line(format_args!("Launched Win32 PID={pid}; waiting for module"))?;
-            (Some(game), pid, process)
+    let root = options.launcher.as_deref().map(discovery::launcher_root).transpose()?;
+    let explicit = options.game.as_deref().map(|path| discovery::file(path, "game path")).transpose()?;
+    let (game, pid, process) = if !options.autostart {
+        let root = root.as_ref().ok_or("--autostart 0 requires --launcher")?;
+        let launcher = discovery::file(&root.join("launcher.exe"), "launcher executable")?;
+        let name = explicit.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy());
+        let names = name.as_ref().map(|name| [name.as_ref()]);
+        let names: &[&str] = names.as_ref().map_or(&GAME_NAMES[..], |names| &names[..]);
+        if !game_processes(names)?.is_empty() {
+            return Err("game is already running; close it or use attach mode".into());
         }
-        None => {
-            output.line(format_args!(
-                "Waiting for YuanShen.exe or GenshinImpact.exe; target={} FPS; probe={}",
-                options.fps, options.probe
-            ))?;
-            if !options.args.is_empty() {
-                output.line(format_args!("Ignoring game arguments without --game"))?;
-            }
-            loop {
-                if STOP.load(Ordering::SeqCst) {
-                    output.line(format_args!("Cancelled while waiting for game"))?;
-                    return Ok(());
-                }
-                let pids = game_processes(&AUTO_GAME_NAMES)?;
-                if pids.len() > 1 {
-                    return Err(
-                        "multiple supported game processes are running; close the extra game"
-                            .into(),
-                    );
-                }
-                if let Some(&pid) = pids.first() {
-                    let process = Handle::new(
-                        unsafe { OpenProcess(rights, 0, pid) },
-                        "open existing game process",
-                    )?;
-                    output.line(format_args!(
-                        "Attached to Win32 PID={pid}; waiting for module"
-                    ))?;
-                    break (None, pid, process);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
+        if !options.args.is_empty() {
+            output.line(format_args!("Ignoring game arguments in launcher mode"))?;
         }
+        if STOP.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        output.line(format_args!("Launching official launcher: {launcher:?}; target={} FPS; probe={}", options.fps, options.probe))?;
+        drop(launch(&launcher, &[])?);
+        output.line(format_args!("Waiting for game process; launcher updates do not count toward initialization timeout"))?;
+        let Some((game, pid, process)) = wait_for_game(explicit.as_deref(), rights, output)? else {
+            return Ok(());
+        };
+        (Some(game), pid, process)
+    } else if explicit.is_some() || root.is_some() {
+        let game = if let Some(game) = explicit {
+            game
+        } else {
+            let (game, source) = discovery::direct_game(root.as_deref().ok_or("launcher directory missing")?)?;
+            output.line(format_args!("Game discovery: {source}; {game:?}"))?;
+            game
+        };
+        let name = game.file_name().ok_or("game path has no filename")?.to_string_lossy();
+        if !game_processes(&[name.as_ref()])?.is_empty() {
+            return Err("game is already running; close it before starting this tool".into());
+        }
+        if STOP.load(Ordering::SeqCst) {
+            output.line(format_args!("Cancelled before launch"))?;
+            return Ok(());
+        }
+        output.line(format_args!("Launching: {game:?}; target={} FPS; probe={}", options.fps, options.probe))?;
+        let child = launch(&game, &options.args)?;
+        let pid = child.id();
+        let process = Handle::new(unsafe { OpenProcess(rights, 0, pid) }, "open child process")?;
+        drop(child);
+        output.line(format_args!("Launched Win32 PID={pid}; waiting for module"))?;
+        (Some(game), pid, process)
+    } else {
+        output.line(format_args!("Waiting for YuanShen.exe or GenshinImpact.exe; target={} FPS; probe={}", options.fps, options.probe))?;
+        if !options.args.is_empty() {
+            output.line(format_args!("Ignoring game arguments without --game or --launcher"))?;
+        }
+        let Some((game, pid, process)) = wait_for_game(None, rights, output)? else {
+            return Ok(());
+        };
+        (Some(game), pid, process)
     };
     let deadline = Instant::now() + INIT_TIMEOUT;
     let (base, size) = loop {
@@ -556,7 +607,7 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         if let Some((actual, base, size)) = base_module(&process, pid, game.as_deref())? {
             if game.is_none()
                 && !actual.file_name().is_some_and(|name| {
-                    AUTO_GAME_NAMES
+                    GAME_NAMES
                         .iter()
                         .any(|candidate| name.to_string_lossy().eq_ignore_ascii_case(candidate))
                 })
