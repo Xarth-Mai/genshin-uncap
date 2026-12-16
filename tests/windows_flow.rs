@@ -396,7 +396,6 @@ fn launcher_session(probe: bool, direct: bool) -> Session {
         }
     }
     let child = command
-        .creation_flags(CREATE_NEW_PROCESS_GROUP)
         .stdin(Stdio::null())
         .stdout(output.try_clone().unwrap())
         .stderr(output)
@@ -954,23 +953,41 @@ fn controller_ctrl_c_exit() {
         unsafe { SetConsoleCtrlHandler(Some(keep_test_alive), 1) },
         0
     );
+    fn send_ctrl_c(controller: &Session) {
+        // Ctrl+C cannot target a group, so prove this new console has only our two processes
+        let mut members = [0_u32; 3];
+        assert_eq!(
+            unsafe { GetConsoleProcessList(members.as_mut_ptr(), members.len() as u32) },
+            2,
+            "refusing Ctrl+C broadcast to an unexpected console"
+        );
+        members[..2].sort_unstable();
+        let mut expected = [std::process::id(), controller.child.id()];
+        expected.sort_unstable();
+        assert_eq!(members[..2], expected);
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+    }
+    let mut waiting = launcher_session(false, false);
+    wait_until(
+        || waiting.root.join("launcher.started").exists(),
+        "waiting for game",
+    );
+    send_ctrl_c(&waiting);
+    assert!(waiting.finished().success());
+    assert!(
+        fs::read_to_string(&waiting.log)
+            .unwrap()
+            .contains("Cancelled while waiting")
+    );
+    fs::write(waiting.root.join("launch.signal"), []).unwrap();
+    wait_until(|| waiting.report.exists(), "launcher survived cancellation");
+    waiting.stop_game();
     let mut controller = Session::with_creation_flags(false, Fixture::Fps, 0);
     wait_until(
         || controller.samples().contains(&120),
         "controller ready for CTRL_C",
     );
-    // Ctrl+C cannot target a group, so prove this new console has only our two processes
-    let mut members = [0_u32; 3];
-    assert_eq!(
-        unsafe { GetConsoleProcessList(members.as_mut_ptr(), members.len() as u32) },
-        2,
-        "refusing Ctrl+C broadcast to an unexpected console"
-    );
-    members[..2].sort_unstable();
-    let mut expected = [std::process::id(), controller.child.id()];
-    expected.sort_unstable();
-    assert_eq!(members[..2], expected);
-    assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+    send_ctrl_c(&controller);
     let status = controller.finished();
     let log = fs::read_to_string(&controller.log).unwrap();
     assert!(status.success(), "CTRL_C controller status {status}: {log}");
@@ -1005,24 +1022,6 @@ fn controller_break_exit() {
         SetStdHandle(STD_OUTPUT_HANDLE, output);
         SetStdHandle(STD_ERROR_HANDLE, errors);
     }
-    let mut waiting = launcher_session(false, false);
-    wait_until(
-        || waiting.root.join("launcher.started").exists(),
-        "waiting for game",
-    );
-    assert_ne!(
-        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, waiting.child.id()) },
-        0
-    );
-    assert!(waiting.finished().success());
-    assert!(
-        fs::read_to_string(&waiting.log)
-            .unwrap()
-            .contains("Cancelled while waiting")
-    );
-    fs::write(waiting.root.join("launch.signal"), []).unwrap();
-    wait_until(|| waiting.report.exists(), "launcher survived cancellation");
-    waiting.stop_game();
     let mut controller = Session::start(false, Fixture::Fps);
     wait_until(
         || controller.samples().contains(&120),
