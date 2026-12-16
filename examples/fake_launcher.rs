@@ -10,7 +10,11 @@ fn main() -> std::io::Result<()> {
     for _ in 0..200 {
         if root.join("launch.signal").exists() {
             Command::new(game)
-                .args([root.join("report.txt"), root.join("reset.signal"), root.join("exit.signal")])
+                .args([
+                    root.join("report.txt"),
+                    root.join("reset.signal"),
+                    root.join("exit.signal"),
+                ])
                 .spawn()?;
             return Ok(());
         }

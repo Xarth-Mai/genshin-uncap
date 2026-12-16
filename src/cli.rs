@@ -1,6 +1,6 @@
 use std::{ffi::OsString, path::PathBuf};
 
-pub const USAGE: &str = "Usage: genshin-uncap [--launcher <directory>] [--game <path>] [--autostart <0|1>] [--fps <1..120>] [--hidden] [--probe] [-- <game arguments...>]\n       genshin-uncap --help | --version\n\n--launcher <directory>  Official launcher installation directory\n--game <path>  Explicit game executable (overrides automatic discovery)\n--autostart <0|1>  0: launch official launcher; 1: launch game directly (default)\n--fps <1..120> Target FPS (default: 120)\n--hidden      No controller console; ignored without --game or --launcher\n--probe       Locate and report only; never write game memory\n-h, --help    Show this help without launching the game\n-V, --version Show version and Rust build information without launching the game\n--            Forward arguments only when directly launching a game\n\nF10 in the game: pause and restore the initial FPS value, or resume\nExit stops writing without restoring a value";
+pub const USAGE: &str = "Usage: genshin-uncap [--launcher <directory>] [--game <path>] [--autostart <0|1>] [--fps <1..120>] [--hidden] [--probe] [-- <game arguments...>]\n       genshin-uncap --help | --version\n\n--launcher <directory>  Official launcher installation directory\n--game <path>  Explicit game executable (overrides automatic discovery)\n--autostart <0|1>  0: requires --launcher and opens it; 1: launch game directly (default)\n--fps <1..120> Target FPS (default: 120)\n--hidden      No controller console; ignored when both paths are omitted\n--probe       Locate and report only; never write game memory\n-h, --help    Show this help without launching the game\n-V, --version Show version and Rust build information without launching the game\n--            Forward arguments only when directly launching a game\n\nF10 in the game: pause and restore the initial FPS value, or resume\nExit stops writing without restoring a value";
 
 pub const VERSION: &str = concat!(
     env!("CARGO_PKG_NAME"),
@@ -44,7 +44,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
             Some("--help" | "-h") => return Ok(Action::Print(USAGE)),
             Some("--version" | "-V") => return Ok(Action::Print(VERSION)),
             Some("--launcher") if launcher.is_none() => {
-                launcher = Some(PathBuf::from(args.next().ok_or("--launcher requires a directory")?));
+                launcher = Some(PathBuf::from(
+                    args.next().ok_or("--launcher requires a directory")?,
+                ));
             }
             Some("--autostart") if autostart.is_none() => {
                 let value = args.next().ok_or("--autostart requires 0 or 1")?;
@@ -84,7 +86,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
     {
         return Err("game path is empty".into());
     }
-    if launcher.as_ref().is_some_and(|path| path.as_os_str().is_empty()) {
+    if launcher
+        .as_ref()
+        .is_some_and(|path| path.as_os_str().is_empty())
+    {
         return Err("launcher path is empty".into());
     }
     if autostart == Some(false) && launcher.is_none() {
@@ -212,8 +217,16 @@ mod tests {
 
     #[test]
     fn launcher_options_and_autostart() {
-        let options = run_options(&["--launcher", "C:/HoYoPlay", "--autostart", "0",
-            "--game", "D:/Games/YuanShen.exe", "--", "--hidden"]);
+        let options = run_options(&[
+            "--launcher",
+            "C:/HoYoPlay",
+            "--autostart",
+            "0",
+            "--game",
+            "D:/Games/YuanShen.exe",
+            "--",
+            "--hidden",
+        ]);
         assert_eq!(options.launcher, Some(PathBuf::from("C:/HoYoPlay")));
         assert_eq!(options.game, Some(PathBuf::from("D:/Games/YuanShen.exe")));
         assert!(!options.autostart);
@@ -221,8 +234,19 @@ mod tests {
         assert!(run_options(&["--launcher", "C:/HoYoPlay"]).autostart);
         assert!(run_options(&["--game", "g.exe"]).autostart);
         assert!(run_options(&[]).autostart);
-        assert!(hidden_requested(&args(&["--launcher", "C:/HoYoPlay", "--autostart", "0", "--hidden"])));
-        assert!(!hidden_requested(&args(&["--launcher", "C:/HoYoPlay", "--autostart", "--hidden"])));
+        assert!(hidden_requested(&args(&[
+            "--launcher",
+            "C:/HoYoPlay",
+            "--autostart",
+            "0",
+            "--hidden"
+        ])));
+        assert!(!hidden_requested(&args(&[
+            "--launcher",
+            "C:/HoYoPlay",
+            "--autostart",
+            "--hidden"
+        ])));
         for input in [
             vec!["--autostart", "0"],
             vec!["--autostart", "2"],

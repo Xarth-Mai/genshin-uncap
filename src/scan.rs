@@ -176,7 +176,9 @@ pub fn fps_address(instruction: usize, evidence: &[u8]) -> Result<usize, String>
     }
     if matches_getter_setter(evidence) {
         let getter = rip_address(instruction, i32::from_le_bytes(bytes(evidence, 2)?))?;
-        let setter_instruction = instruction.checked_add(16).ok_or("setter address overflow")?;
+        let setter_instruction = instruction
+            .checked_add(16)
+            .ok_or("setter address overflow")?;
         let setter = rip_address(setter_instruction, i32::from_le_bytes(bytes(evidence, 18)?))?;
         if getter != setter {
             return Err("FPS getter and setter disagree; refusing writes".into());
@@ -194,12 +196,16 @@ pub struct PatternScanner {
 
 impl PatternScanner {
     pub fn feed(&mut self, address: usize, data: &[u8]) -> Result<Vec<usize>, String> {
-        let next = address.checked_add(data.len()).ok_or("scan region address overflow")?;
+        let next = address
+            .checked_add(data.len())
+            .ok_or("scan region address overflow")?;
         if self.next != Some(address) {
             self.buffer.clear();
         }
         let overlap = self.buffer.len();
-        let start = address.checked_sub(overlap).ok_or("scan overlap address underflow")?;
+        let start = address
+            .checked_sub(overlap)
+            .ok_or("scan overlap address underflow")?;
         self.buffer.extend_from_slice(data);
         let matches = scan_hits(&self.buffer)
             // The longer overlap must not report a previously completed legacy hit again.

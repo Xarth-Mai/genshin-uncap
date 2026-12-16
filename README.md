@@ -57,7 +57,7 @@ Pausing restores the original FPS value from the start of the session; pressing 
 | `--game <path>` | Explicit game executable; overrides discovery. With neither path, detect or wait for `YuanShen.exe` / `GenshinImpact.exe` |
 | `--autostart <0\|1>` | `0` opens the official launcher and waits; `1` launches the game directly (default) |
 | `--fps <1..120>` | Set the FPS limit; default: 120 |
-| `--hidden` | Hide the controller window and write logs to `%LOCALAPPDATA%\genshin-uncap\`; ignored without `--game` or `--launcher` |
+| `--hidden` | Hide the controller window and write logs to `%LOCALAPPDATA%\genshin-uncap\`; ignored when both paths are omitted |
 | `--probe` | Check whether the current game version can be recognized without modifying game memory |
 | `--help`, `-h` | Show help |
 | `--version`, `-V` | Show version and build information |

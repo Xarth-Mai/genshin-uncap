@@ -397,7 +397,11 @@ fn locate(
             }
             let prefix = read(process, instruction, 2)?;
             let evidence = read(process, instruction, scan::evidence_len(&prefix)?)?;
-            let kind = if evidence.len() == scan::GETTER_SETTER_LEN { "GetterSetter" } else { "Legacy" };
+            let kind = if evidence.len() == scan::GETTER_SETTER_LEN {
+                "GetterSetter"
+            } else {
+                "Legacy"
+            };
             let address = scan::fps_address(instruction, &evidence)?;
             let rva = address.checked_sub(base).ok_or("candidate before module")?;
             let candidate_end = rva.checked_add(4).ok_or("candidate overflow")?;
@@ -429,7 +433,11 @@ fn locate(
     if Instant::now() >= deadline {
         return Err("scan initialization deadline exceeded".into());
     }
-    output.line(format_args!("Scan complete: {chunks} chunks, {} ms, {} unique candidate(s)", started.elapsed().as_millis(), candidates.len()))?;
+    output.line(format_args!(
+        "Scan complete: {chunks} chunks, {} ms, {} unique candidate(s)",
+        started.elapsed().as_millis(),
+        candidates.len()
+    ))?;
     Ok(candidates.into_values().next())
 }
 
@@ -492,10 +500,14 @@ fn launch(path: &Path, args: &[OsString]) -> Result<std::process::Child, String>
         .map_err(|e| format!("launch {path:?}: {e}"))
 }
 
-fn wait_for_game(expected: Option<&Path>, rights: u32, output: &mut Output)
-    -> Result<Option<(PathBuf, u32, Handle)>, String>
-{
-    let expected_name = expected.and_then(Path::file_name).map(|name| name.to_string_lossy());
+fn wait_for_game(
+    expected: Option<&Path>,
+    rights: u32,
+    output: &mut Output,
+) -> Result<Option<(PathBuf, u32, Handle)>, String> {
+    let expected_name = expected
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy());
     let names = expected_name.as_ref().map(|name| [name.as_ref()]);
     let names: &[&str] = names.as_ref().map_or(&GAME_NAMES[..], |names| &names[..]);
     loop {
@@ -505,7 +517,13 @@ fn wait_for_game(expected: Option<&Path>, rights: u32, output: &mut Output)
         }
         let mut found = Vec::new();
         for pid in game_processes(names)? {
-            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid,
+                )
+            };
             if raw.is_null() && unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
                 continue;
             }
@@ -521,15 +539,21 @@ fn wait_for_game(expected: Option<&Path>, rights: u32, output: &mut Output)
             if expected.is_some_and(|path| !discovery::same_path(path, &actual)) {
                 continue;
             }
-            if expected.is_none() && !actual.file_name().is_some_and(|name| {
-                GAME_NAMES.iter().any(|candidate| name.to_string_lossy().eq_ignore_ascii_case(candidate))
-            }) {
+            if expected.is_none()
+                && !actual.file_name().is_some_and(|name| {
+                    GAME_NAMES
+                        .iter()
+                        .any(|candidate| name.to_string_lossy().eq_ignore_ascii_case(candidate))
+                })
+            {
                 return Err(format!("module identity mismatch: {actual:?}"));
             }
             found.push((actual, pid, query));
         }
         if found.len() > 1 {
-            return Err("multiple supported game processes are running; close the extra game".into());
+            return Err(
+                "multiple supported game processes are running; close the extra game".into(),
+            );
         }
         if let Some((actual, pid, query)) = found.pop() {
             let raw = unsafe { OpenProcess(rights, 0, pid) };
@@ -544,10 +568,17 @@ fn wait_for_game(expected: Option<&Path>, rights: u32, output: &mut Output)
             if !live(&query)? || !live(&process)? {
                 continue;
             }
-            if !discovery::same_path(&process_path(&process)?, &actual) {
+            let reopened = match process_path(&process) {
+                Ok(path) => path,
+                Err(_) if !live(&process)? => continue,
+                Err(error) => return Err(error),
+            };
+            if !discovery::same_path(&reopened, &actual) {
                 return Err("game process identity changed while attaching".into());
             }
-            output.line(format_args!("Attached to Win32 PID={pid}; game={actual:?}; waiting for module"))?;
+            output.line(format_args!(
+                "Attached to Win32 PID={pid}; game={actual:?}; waiting for module"
+            ))?;
             return Ok(Some((actual, pid, process)));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -570,12 +601,23 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         } else {
             PROCESS_VM_WRITE | PROCESS_VM_OPERATION
         };
-    let root = options.launcher.as_deref().map(discovery::launcher_root).transpose()?;
-    let explicit = options.game.as_deref().map(|path| discovery::file(path, "game path")).transpose()?;
+    let root = options
+        .launcher
+        .as_deref()
+        .map(discovery::launcher_root)
+        .transpose()?;
+    let explicit = options
+        .game
+        .as_deref()
+        .map(|path| discovery::file(path, "game path"))
+        .transpose()?;
     let (game, pid, process) = if !options.autostart {
         let root = root.as_ref().ok_or("--autostart 0 requires --launcher")?;
         let launcher = discovery::file(&root.join("launcher.exe"), "launcher executable")?;
-        let name = explicit.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy());
+        let name = explicit
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy());
         let names = name.as_ref().map(|name| [name.as_ref()]);
         let names: &[&str] = names.as_ref().map_or(&GAME_NAMES[..], |names| &names[..]);
         if !game_processes(names)?.is_empty() {
@@ -587,9 +629,14 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         if STOP.load(Ordering::SeqCst) {
             return Ok(());
         }
-        output.line(format_args!("Launching official launcher: {launcher:?}; target={} FPS; probe={}", options.fps, options.probe))?;
+        output.line(format_args!(
+            "Launching official launcher: {launcher:?}; target={} FPS; probe={}",
+            options.fps, options.probe
+        ))?;
         drop(launch(&launcher, &[])?);
-        output.line(format_args!("Waiting for game process; launcher updates do not count toward initialization timeout"))?;
+        output.line(format_args!(
+            "Waiting for game process; launcher updates do not count toward initialization timeout"
+        ))?;
         let Some((game, pid, process)) = wait_for_game(explicit.as_deref(), rights, output)? else {
             return Ok(());
         };
@@ -598,11 +645,15 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         let game = if let Some(game) = explicit {
             game
         } else {
-            let (game, source) = discovery::direct_game(root.as_deref().ok_or("launcher directory missing")?)?;
+            let (game, source) =
+                discovery::direct_game(root.as_deref().ok_or("launcher directory missing")?)?;
             output.line(format_args!("Game discovery: {source}; {game:?}"))?;
             game
         };
-        let name = game.file_name().ok_or("game path has no filename")?.to_string_lossy();
+        let name = game
+            .file_name()
+            .ok_or("game path has no filename")?
+            .to_string_lossy();
         if !game_processes(&[name.as_ref()])?.is_empty() {
             return Err("game is already running; close it before starting this tool".into());
         }
@@ -610,7 +661,10 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             output.line(format_args!("Cancelled before launch"))?;
             return Ok(());
         }
-        output.line(format_args!("Launching: {game:?}; target={} FPS; probe={}", options.fps, options.probe))?;
+        output.line(format_args!(
+            "Launching: {game:?}; target={} FPS; probe={}",
+            options.fps, options.probe
+        ))?;
         let child = launch(&game, &options.args)?;
         let pid = child.id();
         let process = Handle::new(unsafe { OpenProcess(rights, 0, pid) }, "open child process")?;
@@ -618,9 +672,14 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         output.line(format_args!("Launched Win32 PID={pid}; waiting for module"))?;
         (game, pid, process)
     } else {
-        output.line(format_args!("Waiting for YuanShen.exe or GenshinImpact.exe; target={} FPS; probe={}", options.fps, options.probe))?;
+        output.line(format_args!(
+            "Waiting for YuanShen.exe or GenshinImpact.exe; target={} FPS; probe={}",
+            options.fps, options.probe
+        ))?;
         if !options.args.is_empty() {
-            output.line(format_args!("Ignoring game arguments without --game or --launcher"))?;
+            output.line(format_args!(
+                "Ignoring game arguments without --game or --launcher"
+            ))?;
         }
         let Some((game, pid, process)) = wait_for_game(None, rights, output)? else {
             return Ok(());
@@ -650,13 +709,22 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(format!("locate timeout: no FPS candidate after {completed_scans} full scan(s); unsupported game build"));
+            if completed_scans == 0 {
+                return Err("scan initialization deadline exceeded before first scan".into());
+            }
+            return Err(format!(
+                "locate timeout: no FPS candidate after {completed_scans} full scan(s); unsupported game build"
+            ));
         }
         match locate(&process, base, size, deadline, output) {
             Ok(Some(candidate)) => break candidate,
             Ok(None) => completed_scans += 1,
-            Err(error) if error == "scan initialization deadline exceeded" && completed_scans > 0 => {
-                return Err(format!("{error}; {completed_scans} prior complete scan(s) found no FPS candidate"));
+            Err(error)
+                if error == "scan initialization deadline exceeded" && completed_scans > 0 =>
+            {
+                return Err(format!(
+                    "{error}; {completed_scans} prior complete scan(s) found no FPS candidate"
+                ));
             }
             Err(error) => return Err(error),
         }
@@ -666,7 +734,10 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             ))?;
             pending_logged = true;
         }
-        wait(&process, Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())))?;
+        wait(
+            &process,
+            Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())),
+        )?;
     };
     let mut last = None;
     let mut valid_since = None;

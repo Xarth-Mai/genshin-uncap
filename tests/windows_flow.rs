@@ -40,6 +40,9 @@ enum Fixture {
     DelayedReady,
     MissingText,
     Ambiguous,
+    Getter,
+    Mixed,
+    MixedConflict,
     NoPattern,
     Timeout,
 }
@@ -87,6 +90,9 @@ impl Session {
             | Fixture::Window(_)
             | Fixture::DelayedReady
             | Fixture::MissingText
+            | Fixture::Getter
+            | Fixture::Mixed
+            | Fixture::MixedConflict
             | Fixture::Ambiguous => "fake_game",
             Fixture::NoPattern | Fixture::Timeout => "no_pattern",
         };
@@ -109,7 +115,10 @@ impl Session {
         fs::create_dir_all(&root).unwrap();
         let game = root.join(format!("{example}.exe"));
         fs::copy(source, &game).unwrap();
-        if matches!(fixture, Fixture::Ambiguous) {
+        if matches!(
+            fixture,
+            Fixture::Ambiguous | Fixture::Getter | Fixture::Mixed | Fixture::MixedConflict
+        ) {
             let mut image = fs::read(&game).unwrap();
             let coff_end = genshin_uncap::scan::pe_coff_header_len(&image).unwrap();
             let optional_size =
@@ -123,27 +132,39 @@ impl Session {
                 u32::from_le_bytes(section[offset..offset + 4].try_into().unwrap()) as usize
             };
             let (virtual_size, rva, raw_size, raw_start) = (word(8), word(12), word(16), word(20));
-            let length = genshin_uncap::scan::PATTERN_LEN;
-            // Add a second locator only in non-executed file alignment padding
-            assert!(raw_size >= virtual_size + length);
-            let patch_offset = raw_size - length;
-            assert!(
-                image[raw_start + patch_offset..raw_start + raw_size]
-                    .iter()
-                    .all(|&byte| byte == 0)
-            );
+            assert!(raw_size >= virtual_size);
             let mut scanner = genshin_uncap::scan::PatternScanner::default();
             let original = scanner
                 .feed(rva, &image[raw_start..raw_start + raw_size])
                 .unwrap();
             assert_eq!(original.len(), 1);
             let file_offset = raw_start + original[0] - rva;
-            let mut evidence = image[file_offset..file_offset + length].to_vec();
-            let target = genshin_uncap::scan::fps_address(original[0], &evidence).unwrap();
-            let displacement =
-                i32::try_from(target as i64 + 4 - (rva + patch_offset + 6) as i64).unwrap();
-            evidence[2..6].copy_from_slice(&displacement.to_le_bytes());
-            image[raw_start + patch_offset..raw_start + raw_size].copy_from_slice(&evidence);
+            let target =
+                genshin_uncap::scan::fps_address(original[0], &image[file_offset..]).unwrap();
+            let offset = file_offset + genshin_uncap::scan::PATTERN_LEN + 1;
+            let slot = &mut image[offset..offset + genshin_uncap::scan::GETTER_SETTER_LEN];
+            assert_eq!(slot, &[0x90; 23]);
+            let conflict = matches!(fixture, Fixture::Ambiguous | Fixture::MixedConflict);
+            let disp = i32::try_from(
+                target as i64 + if conflict { 4 } else { 0 }
+                    - (rva + offset - raw_start + 6) as i64,
+            )
+            .unwrap();
+            if matches!(fixture, Fixture::Ambiguous) {
+                slot[..2].copy_from_slice(&[0x8b, 0x0d]);
+                slot[6..10].copy_from_slice(&[0xeb, 0, 0x33, 0xc0]);
+            } else {
+                slot.fill(0xcc);
+                slot[..2].copy_from_slice(&[0x8b, 0x05]);
+                slot[6] = 0xc3;
+                slot[16..18].copy_from_slice(&[0x89, 0x0d]);
+                slot[18..22].copy_from_slice(&(disp - 16).to_le_bytes());
+                slot[22] = 0xc3;
+            }
+            slot[2..6].copy_from_slice(&disp.to_le_bytes());
+            if matches!(fixture, Fixture::Getter) {
+                image[file_offset] = 0x90;
+            }
             fs::write(&game, image).unwrap();
         }
         if matches!(fixture, Fixture::MissingText) {
@@ -315,34 +336,120 @@ impl Drop for Session {
 }
 
 #[test]
-fn launcher_waits_for_actual_game_and_probe_never_writes() {
+fn getter_and_mixed_locators() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let suffix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("genshin-uncap-launcher-{}-{suffix}", std::process::id()));
-    let install = root.join("custom games");
+    for fixture in [Fixture::Getter, Fixture::Mixed, Fixture::MixedConflict] {
+        let conflict = matches!(fixture, Fixture::MixedConflict);
+        let mixed = !matches!(fixture, Fixture::Getter);
+        let mut session = Session::start(conflict, fixture);
+        if !conflict {
+            wait_until(|| session.samples().contains(&120), "getter control");
+            session.stop_game();
+        }
+        assert_eq!(session.finished().success(), !conflict);
+        let log = fs::read_to_string(&session.log).unwrap();
+        assert!(log.contains("locator=GetterSetter"), "{log}");
+        assert_eq!(log.contains("locator=Legacy"), mixed);
+        if conflict {
+            assert!(log.contains("ambiguous FPS candidates"), "{log}");
+            session.stop_game();
+        } else {
+            assert!(log.contains("1 unique candidate"), "{log}");
+        }
+    }
+}
+
+fn launcher_session(probe: bool, direct: bool) -> Session {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "genshin-uncap-launcher-测试 {}-{suffix}",
+        std::process::id()
+    ));
+    let install = root.join("games/Genshin Impact Game");
     fs::create_dir_all(&install).unwrap();
     let examples = Path::new(CONTROLLER).parent().unwrap().join("examples");
     let game = install.join("YuanShen.exe");
     fs::copy(examples.join("fake_game.exe"), &game).unwrap();
-    fs::copy(examples.join("fake_launcher.exe"), root.join("launcher.exe")).unwrap();
+    fs::copy(
+        examples.join("fake_launcher.exe"),
+        root.join("launcher.exe"),
+    )
+    .unwrap();
     let report = root.join("report.txt");
     let reset = root.join("reset.signal");
     let exit = root.join("exit.signal");
     let log = root.join("controller.log");
     let output = File::create(&log).unwrap();
-    let child = Command::new(CONTROLLER)
-        .arg("--launcher").arg(&root)
-        .args(["--autostart", "0", "--probe"])
-        .arg("--game").arg(&game)
-        .env("GENSHIN_UNCAP_FIXTURE_GAME", &game)
+    let mut command = Command::new(CONTROLLER);
+    command.arg("--launcher").arg(&root);
+    if direct {
+        command.arg("--").args([&report, &reset, &exit]);
+    } else {
+        command
+            .args(["--autostart", "0"])
+            .env("GENSHIN_UNCAP_FIXTURE_GAME", &game);
+        if probe {
+            command.arg("--probe").arg("--game").arg(&game);
+        }
+    }
+    let child = command
         .creation_flags(CREATE_NEW_PROCESS_GROUP)
         .stdin(Stdio::null())
         .stdout(output.try_clone().unwrap())
         .stderr(output)
-        .spawn().unwrap();
-    let mut session = Session { root, game, report, reset, exit, log, child };
-    wait_until(|| session.root.join("launcher.started").exists(), "official launcher started");
+        .spawn()
+        .unwrap();
+    Session {
+        root,
+        game,
+        report,
+        reset,
+        exit,
+        log,
+        child,
+    }
+}
+
+#[test]
+fn launcher_and_direct_discovery_control_until_exit() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for direct in [true, false] {
+        let mut session = launcher_session(false, direct);
+        if !direct {
+            fs::write(session.root.join("launch.signal"), []).unwrap();
+        }
+        wait_until(
+            || session.samples().contains(&120),
+            "discovered game control",
+        );
+        session.stop_game();
+        assert!(session.finished().success());
+    }
+}
+
+#[test]
+fn launcher_waits_for_actual_game_and_probe_never_writes() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut session = launcher_session(true, false);
+    wait_until(
+        || session.root.join("launcher.started").exists(),
+        "official launcher started",
+    );
+    let other = session.root.join("YuanShen.exe");
+    fs::copy(&session.game, &other).unwrap();
+    let stop = session.root.join("other.stop");
+    let report = session.root.join("other.report");
+    let mut transient = Command::new(other)
+        .args([&report, &session.reset, &stop])
+        .spawn()
+        .unwrap();
+    wait_until(|| report.exists(), "other game started");
     sleep(Duration::from_millis(300));
+    fs::write(stop, []).unwrap();
+    assert!(transient.wait().unwrap().success());
     assert!(!session.report.exists());
     assert!(session.child.try_wait().unwrap().is_none());
     fs::write(session.root.join("launch.signal"), []).unwrap();
@@ -898,6 +1005,24 @@ fn controller_break_exit() {
         SetStdHandle(STD_OUTPUT_HANDLE, output);
         SetStdHandle(STD_ERROR_HANDLE, errors);
     }
+    let mut waiting = launcher_session(false, false);
+    wait_until(
+        || waiting.root.join("launcher.started").exists(),
+        "waiting for game",
+    );
+    assert_ne!(
+        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, waiting.child.id()) },
+        0
+    );
+    assert!(waiting.finished().success());
+    assert!(
+        fs::read_to_string(&waiting.log)
+            .unwrap()
+            .contains("Cancelled while waiting")
+    );
+    fs::write(waiting.root.join("launch.signal"), []).unwrap();
+    wait_until(|| waiting.report.exists(), "launcher survived cancellation");
+    waiting.stop_game();
     let mut controller = Session::start(false, Fixture::Fps);
     wait_until(
         || controller.samples().contains(&120),

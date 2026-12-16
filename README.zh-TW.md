@@ -57,7 +57,7 @@ genshin-uncap.exe --launcher "C:\Program Files\miHoYo Launcher" --game "D:\Games
 | `--game <path>` | 明確指定遊戲執行檔，覆寫自動偵測；兩個路徑皆省略時偵測或等待 `YuanShen.exe` / `GenshinImpact.exe` |
 | `--autostart <0\|1>` | `0` 開啟官方啟動器並等待；`1` 直接啟動遊戲（預設） |
 | `--fps <1..120>` | 設定 FPS 上限，預設 120 |
-| `--hidden` | 隱藏控制器視窗，並將記錄寫入 `%LOCALAPPDATA%\genshin-uncap\`；未指定 `--game` 或 `--launcher` 時忽略 |
+| `--hidden` | 隱藏控制器視窗，並將記錄寫入 `%LOCALAPPDATA%\genshin-uncap\`；兩個路徑均省略時忽略 |
 | `--probe` | 檢查目前遊戲版本是否可識別，但不修改遊戲記憶體 |
 | `--help`, `-h` | 顯示說明 |
 | `--version`, `-V` | 顯示版本和建置資訊 |
