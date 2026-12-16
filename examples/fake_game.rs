@@ -14,6 +14,8 @@ std::arch::global_asm!(
     "mov ecx, dword ptr [rip + fake_fps]",
     ".byte 0xeb, 0x00, 0x33, 0xc0",
     "ret",
+    // Reserve non-executed space for alternate locator fixtures
+    ".fill 23, 1, 0x90",
 );
 
 #[cfg(all(windows, target_arch = "x86_64"))]

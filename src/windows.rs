@@ -1,6 +1,7 @@
 use crate::{
     cli::Options,
     control::{Control, PERIOD},
+    discovery::{self, GAME_NAMES},
     hotkey::F10Edge,
     output::Output,
     scan,
@@ -29,7 +30,6 @@ use windows_sys::Win32::{
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 const INPUT_PERIOD: Duration = Duration::from_millis(20);
-const AUTO_GAME_NAMES: [&str; 2] = ["YuanShen.exe", "GenshinImpact.exe"];
 static STOP: AtomicBool = AtomicBool::new(false);
 
 fn error(stage: &str) -> String {
@@ -161,6 +161,16 @@ fn game_processes(names: &[&str]) -> Result<Vec<u32>, String> {
     Ok(processes)
 }
 
+fn process_path(process: &Handle) -> Result<PathBuf, String> {
+    let mut path = vec![0_u16; 32768];
+    let mut length = path.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) } == 0 {
+        return Err(error("process image path"));
+    }
+    let path = OsString::from_wide(&path[..length as usize]);
+    std::fs::canonicalize(&path).map_err(|e| format!("module identity {path:?}: {e}"))
+}
+
 fn base_module(
     process: &Handle,
     pid: u32,
@@ -189,20 +199,9 @@ fn base_module(
         return Err(error("first module"));
     }
     // Toolhelp's loader path is not necessarily a Win32 filesystem path
-    let mut path = vec![0_u16; 32768];
-    let mut length = path.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) } == 0 {
-        return Err(error("process image path"));
-    }
-    let path = OsString::from_wide(&path[..length as usize]);
-    let actual =
-        std::fs::canonicalize(&path).map_err(|e| format!("module identity {path:?}: {e}"))?;
+    let actual = process_path(process)?;
     if let Some(expected) = expected {
-        if !actual
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy())
-        {
+        if !discovery::same_path(&actual, expected) {
             return Err(format!("module identity mismatch: {actual:?}"));
         }
     }
@@ -242,11 +241,17 @@ fn readable(info: &MEMORY_BASIC_INFORMATION) -> bool {
         )
 }
 fn read(process: &Handle, address: usize, size: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0; size];
+    read_into(process, address, &mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_into(process: &Handle, address: usize, bytes: &mut [u8]) -> Result<(), String> {
+    let size = bytes.len();
     if !running(process)? {
         return Err("read cancelled or game exited".into());
     }
     address.checked_add(size).ok_or("read address overflow")?;
-    let mut bytes = vec![0; size];
     let mut count = 0;
     // SAFETY: The owned process handle remains live for this synchronous call;
     // bytes has size writable bytes and count is a valid output pointer
@@ -268,7 +273,7 @@ fn read(process: &Handle, address: usize, size: usize) -> Result<Vec<u8>, String
     if count != size {
         return Err(format!("partial read at {address:#x}: {count}/{size}"));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn write(process: &Handle, address: usize, bytes: &[u8]) -> Result<(), String> {
@@ -361,7 +366,10 @@ fn locate(
         .checked_add(section.size as usize)
         .ok_or("section end overflow")?;
     let mut scanner = scan::PatternScanner::default();
+    let mut buffer = Vec::new();
     let mut candidates = BTreeMap::new();
+    let started = Instant::now();
+    let mut chunks = 0;
     while cursor < end {
         if Instant::now() >= deadline {
             return Err("scan initialization deadline exceeded".into());
@@ -376,13 +384,24 @@ fn locate(
         let region_end = (info.BaseAddress as usize)
             .checked_add(info.RegionSize)
             .ok_or("region overflow")?;
-        let chunk_end = region_end.min(end).min(cursor.saturating_add(64 * 1024));
+        let chunk_end = region_end.min(end).min(cursor.saturating_add(1024 * 1024));
         if chunk_end <= cursor {
             return Err("non-progressing memory region".into());
         }
-        let bytes = read(process, cursor, chunk_end - cursor)?;
-        for instruction in scanner.feed(cursor, &bytes)? {
-            let evidence = read(process, instruction, scan::PATTERN_LEN)?;
+        buffer.resize(chunk_end - cursor, 0);
+        read_into(process, cursor, &mut buffer)?;
+        chunks += 1;
+        for instruction in scanner.feed(cursor, &buffer)? {
+            if Instant::now() >= deadline {
+                return Err("scan initialization deadline exceeded".into());
+            }
+            let prefix = read(process, instruction, 2)?;
+            let evidence = read(process, instruction, scan::evidence_len(&prefix)?)?;
+            let kind = if evidence.len() == scan::GETTER_SETTER_LEN {
+                "GetterSetter"
+            } else {
+                "Legacy"
+            };
             let address = scan::fps_address(instruction, &evidence)?;
             let rva = address.checked_sub(base).ok_or("candidate before module")?;
             let candidate_end = rva.checked_add(4).ok_or("candidate overflow")?;
@@ -398,7 +417,7 @@ fn locate(
             }
             validate_page(process, base, address)?;
             output.line(format_args!(
-                "Candidate: instruction={instruction:#x}, FPS={address:#x}, bytes={evidence:02x?}"
+                "Candidate: locator={kind}, instruction={instruction:#x}, FPS={address:#x}, bytes={evidence:02x?}"
             ))?;
             candidates.entry(address).or_insert(Candidate {
                 address,
@@ -411,6 +430,14 @@ fn locate(
         }
         cursor = chunk_end;
     }
+    if Instant::now() >= deadline {
+        return Err("scan initialization deadline exceeded".into());
+    }
+    output.line(format_args!(
+        "Scan complete: {chunks} chunks, {} ms, {} unique candidate(s)",
+        started.elapsed().as_millis(),
+        candidates.len()
+    ))?;
     Ok(candidates.into_values().next())
 }
 
@@ -461,6 +488,103 @@ pub fn run(options: Options, output: &mut Output) -> Result<(), String> {
     }
 }
 
+fn launch(path: &Path, args: &[OsString]) -> Result<std::process::Child, String> {
+    Command::new(path)
+        .args(args)
+        .current_dir(path.parent().ok_or("executable directory missing")?)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("launch {path:?}: {e}"))
+}
+
+fn wait_for_game(
+    expected: Option<&Path>,
+    rights: u32,
+    output: &mut Output,
+) -> Result<Option<(PathBuf, u32, Handle)>, String> {
+    let expected_name = expected
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy());
+    let names = expected_name.as_ref().map(|name| [name.as_ref()]);
+    let names: &[&str] = names.as_ref().map_or(&GAME_NAMES[..], |names| &names[..]);
+    loop {
+        if STOP.load(Ordering::SeqCst) {
+            output.line(format_args!("Cancelled while waiting for game"))?;
+            return Ok(None);
+        }
+        let mut found = Vec::new();
+        for pid in game_processes(names)? {
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid,
+                )
+            };
+            if raw.is_null() && unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+                continue;
+            }
+            let query = Handle::new(raw, "query game process")?;
+            if !live(&query)? {
+                continue;
+            }
+            let actual = match process_path(&query) {
+                Ok(path) => path,
+                Err(_) if !live(&query)? => continue,
+                Err(error) => return Err(error),
+            };
+            if expected.is_some_and(|path| !discovery::same_path(path, &actual)) {
+                continue;
+            }
+            if expected.is_none()
+                && !actual.file_name().is_some_and(|name| {
+                    GAME_NAMES
+                        .iter()
+                        .any(|candidate| name.to_string_lossy().eq_ignore_ascii_case(candidate))
+                })
+            {
+                return Err(format!("module identity mismatch: {actual:?}"));
+            }
+            found.push((actual, pid, query));
+        }
+        if found.len() > 1 {
+            return Err(
+                "multiple supported game processes are running; close the extra game".into(),
+            );
+        }
+        if let Some((actual, pid, query)) = found.pop() {
+            let raw = unsafe { OpenProcess(rights, 0, pid) };
+            if raw.is_null() {
+                let failure = error("open existing game process");
+                if !live(&query)? {
+                    continue;
+                }
+                return Err(failure);
+            }
+            let process = Handle::new(raw, "open existing game process")?;
+            if !live(&query)? || !live(&process)? {
+                continue;
+            }
+            let reopened = match process_path(&process) {
+                Ok(path) => path,
+                Err(_) if !live(&process)? => continue,
+                Err(error) => return Err(error),
+            };
+            if !discovery::same_path(&reopened, &actual) {
+                return Err("game process identity changed while attaching".into());
+            }
+            output.line(format_args!(
+                "Attached to Win32 PID={pid}; game={actual:?}; waiting for module"
+            ))?;
+            return Ok(Some((actual, pid, process)));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
     let name = windows_sys::core::w!("Local\\genshin-uncap-v1-controller");
     let mutex = unsafe { CreateMutexW(null(), 0, name) };
@@ -477,75 +601,90 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
         } else {
             PROCESS_VM_WRITE | PROCESS_VM_OPERATION
         };
-    let (game, pid, process) = match options.game {
-        Some(path) => {
-            let game = std::fs::canonicalize(&path).map_err(|e| format!("game path: {e}"))?;
-            if !game.is_file() {
-                return Err("game path is not a file".into());
-            }
-            let name = game.file_name().ok_or("game path has no filename")?;
-            let name = name.to_string_lossy();
-            if !game_processes(&[name.as_ref()])?.is_empty() {
-                return Err("game is already running; close it before starting this tool".into());
-            }
-            if STOP.load(Ordering::SeqCst) {
-                output.line(format_args!("Cancelled before launch"))?;
-                return Ok(());
-            }
-            output.line(format_args!(
-                "Launching: {game:?}; target={} FPS; probe={}",
-                options.fps, options.probe
-            ))?;
-            // The child must not share our console; closing this window must leave it alive
-            let child = Command::new(&game)
-                .args(&options.args)
-                .current_dir(game.parent().ok_or("game directory missing")?)
-                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("launch: {e}"))?;
-            let pid = child.id();
-            let process =
-                Handle::new(unsafe { OpenProcess(rights, 0, pid) }, "open child process")?;
-            drop(child);
-            output.line(format_args!("Launched Win32 PID={pid}; waiting for module"))?;
-            (Some(game), pid, process)
+    let root = options
+        .launcher
+        .as_deref()
+        .map(discovery::launcher_root)
+        .transpose()?;
+    let explicit = options
+        .game
+        .as_deref()
+        .map(|path| discovery::file(path, "game path"))
+        .transpose()?;
+    let (game, pid, process) = if !options.autostart {
+        let root = root.as_ref().ok_or("--autostart 0 requires --launcher")?;
+        let launcher = discovery::file(&root.join("launcher.exe"), "launcher executable")?;
+        let name = explicit
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy());
+        let names = name.as_ref().map(|name| [name.as_ref()]);
+        let names: &[&str] = names.as_ref().map_or(&GAME_NAMES[..], |names| &names[..]);
+        if !game_processes(names)?.is_empty() {
+            return Err("game is already running; close it or use attach mode".into());
         }
-        None => {
-            output.line(format_args!(
-                "Waiting for YuanShen.exe or GenshinImpact.exe; target={} FPS; probe={}",
-                options.fps, options.probe
-            ))?;
-            if !options.args.is_empty() {
-                output.line(format_args!("Ignoring game arguments without --game"))?;
-            }
-            loop {
-                if STOP.load(Ordering::SeqCst) {
-                    output.line(format_args!("Cancelled while waiting for game"))?;
-                    return Ok(());
-                }
-                let pids = game_processes(&AUTO_GAME_NAMES)?;
-                if pids.len() > 1 {
-                    return Err(
-                        "multiple supported game processes are running; close the extra game"
-                            .into(),
-                    );
-                }
-                if let Some(&pid) = pids.first() {
-                    let process = Handle::new(
-                        unsafe { OpenProcess(rights, 0, pid) },
-                        "open existing game process",
-                    )?;
-                    output.line(format_args!(
-                        "Attached to Win32 PID={pid}; waiting for module"
-                    ))?;
-                    break (None, pid, process);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
+        if !options.args.is_empty() {
+            output.line(format_args!("Ignoring game arguments in launcher mode"))?;
         }
+        if STOP.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        output.line(format_args!(
+            "Launching official launcher: {launcher:?}; target={} FPS; probe={}",
+            options.fps, options.probe
+        ))?;
+        drop(launch(&launcher, &[])?);
+        output.line(format_args!(
+            "Waiting for game process; launcher updates do not count toward initialization timeout"
+        ))?;
+        let Some((game, pid, process)) = wait_for_game(explicit.as_deref(), rights, output)? else {
+            return Ok(());
+        };
+        (game, pid, process)
+    } else if explicit.is_some() || root.is_some() {
+        let game = if let Some(game) = explicit {
+            game
+        } else {
+            let (game, source) =
+                discovery::direct_game(root.as_deref().ok_or("launcher directory missing")?)?;
+            output.line(format_args!("Game discovery: {source}; {game:?}"))?;
+            game
+        };
+        let name = game
+            .file_name()
+            .ok_or("game path has no filename")?
+            .to_string_lossy();
+        if !game_processes(&[name.as_ref()])?.is_empty() {
+            return Err("game is already running; close it before starting this tool".into());
+        }
+        if STOP.load(Ordering::SeqCst) {
+            output.line(format_args!("Cancelled before launch"))?;
+            return Ok(());
+        }
+        output.line(format_args!(
+            "Launching: {game:?}; target={} FPS; probe={}",
+            options.fps, options.probe
+        ))?;
+        let child = launch(&game, &options.args)?;
+        let pid = child.id();
+        let process = Handle::new(unsafe { OpenProcess(rights, 0, pid) }, "open child process")?;
+        drop(child);
+        output.line(format_args!("Launched Win32 PID={pid}; waiting for module"))?;
+        (game, pid, process)
+    } else {
+        output.line(format_args!(
+            "Waiting for YuanShen.exe or GenshinImpact.exe; target={} FPS; probe={}",
+            options.fps, options.probe
+        ))?;
+        if !options.args.is_empty() {
+            output.line(format_args!(
+                "Ignoring game arguments without --game or --launcher"
+            ))?;
+        }
+        let Some((game, pid, process)) = wait_for_game(None, rights, output)? else {
+            return Ok(());
+        };
+        (game, pid, process)
     };
     let deadline = Instant::now() + INIT_TIMEOUT;
     let (base, size) = loop {
@@ -553,16 +692,7 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             output.line(format_args!("Cancelled during initialization"))?;
             return Ok(());
         }
-        if let Some((actual, base, size)) = base_module(&process, pid, game.as_deref())? {
-            if game.is_none()
-                && !actual.file_name().is_some_and(|name| {
-                    AUTO_GAME_NAMES
-                        .iter()
-                        .any(|candidate| name.to_string_lossy().eq_ignore_ascii_case(candidate))
-                })
-            {
-                return Err(format!("module identity mismatch: {actual:?}"));
-            }
+        if let Some((_, base, size)) = base_module(&process, pid, Some(&game))? {
             break (base, size);
         }
         if Instant::now() >= deadline {
@@ -572,16 +702,31 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
     };
     output.line(format_args!("Module: base={base:#x}, image_size={size:#x}"))?;
     let mut pending_logged = false;
+    let mut completed_scans = 0;
     let candidate = loop {
         if !initializing(&process)? {
             output.line(format_args!("Cancelled during initialization"))?;
             return Ok(());
         }
-        if let Some(candidate) = locate(&process, base, size, deadline, output)? {
-            break candidate;
-        }
         if Instant::now() >= deadline {
-            return Err("locate timeout: no FPS candidate; unsupported game build".into());
+            if completed_scans == 0 {
+                return Err("scan initialization deadline exceeded before first scan".into());
+            }
+            return Err(format!(
+                "locate timeout: no FPS candidate after {completed_scans} full scan(s); unsupported game build"
+            ));
+        }
+        match locate(&process, base, size, deadline, output) {
+            Ok(Some(candidate)) => break candidate,
+            Ok(None) => completed_scans += 1,
+            Err(error)
+                if error == "scan initialization deadline exceeded" && completed_scans > 0 =>
+            {
+                return Err(format!(
+                    "{error}; {completed_scans} prior complete scan(s) found no FPS candidate"
+                ));
+            }
+            Err(error) => return Err(error),
         }
         if !pending_logged {
             output.line(format_args!(
@@ -589,7 +734,10 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             ))?;
             pending_logged = true;
         }
-        wait(&process, Duration::from_secs(1))?;
+        wait(
+            &process,
+            Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now())),
+        )?;
     };
     let mut last = None;
     let mut valid_since = None;
@@ -613,13 +761,13 @@ fn run_controller(options: Options, output: &mut Output) -> Result<(), String> {
             };
             last = Some(observed);
         }
-        if valid_since.is_some_and(|since| since.elapsed() >= PERIOD) {
-            break observed;
-        }
         if Instant::now() >= deadline {
             return Err(format!(
                 "FPS initialization timeout: unverified or unstable value {observed}; zero writes"
             ));
+        }
+        if valid_since.is_some_and(|since| since.elapsed() >= PERIOD) {
+            break observed;
         }
         wait(&process, Duration::from_millis(100))?;
     };

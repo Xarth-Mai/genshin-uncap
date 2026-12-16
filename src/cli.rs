@@ -1,6 +1,6 @@
 use std::{ffi::OsString, path::PathBuf};
 
-pub const USAGE: &str = "Usage: genshin-uncap [--game <path>] [--fps <1..120>] [--hidden] [--probe] [-- <game arguments...>]\n       genshin-uncap --help | --version\n\n--game <path>  Game executable to launch; omit to detect or wait for Genshin\n--fps <1..120> Target FPS (default: 120)\n--hidden      No controller console; ignored when --game is omitted\n--probe       Locate and report only; never write game memory\n-h, --help    Show this help without launching the game\n-V, --version Show version and Rust build information without launching the game\n--            Forward arguments when launching a game; ignored without --game\n\nF10 in the game: pause and restore the initial FPS value, or resume\nExit stops writing without restoring a value";
+pub const USAGE: &str = "Usage: genshin-uncap [--launcher <directory>] [--game <path>] [--autostart <0|1>] [--fps <1..120>] [--hidden] [--probe] [-- <game arguments...>]\n       genshin-uncap --help | --version\n\n--launcher <directory>  Official launcher installation directory\n--game <path>  Explicit game executable (overrides automatic discovery)\n--autostart <0|1>  0: requires --launcher and opens it; 1: launch game directly (default)\n--fps <1..120> Target FPS (default: 120)\n--hidden      No controller console; ignored when both paths are omitted\n--probe       Locate and report only; never write game memory\n-h, --help    Show this help without launching the game\n-V, --version Show version and Rust build information without launching the game\n--            Forward arguments only when directly launching a game\n\nF10 in the game: pause and restore the initial FPS value, or resume\nExit stops writing without restoring a value";
 
 pub const VERSION: &str = concat!(
     env!("CARGO_PKG_NAME"),
@@ -22,7 +22,9 @@ pub enum Action {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
+    pub launcher: Option<PathBuf>,
     pub game: Option<PathBuf>,
+    pub autostart: bool,
     pub fps: i32,
     pub probe: bool,
     pub args: Vec<OsString>,
@@ -30,7 +32,9 @@ pub struct Options {
 
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String> {
     let mut args = args.into_iter();
+    let mut launcher = None;
     let mut game = None;
+    let mut autostart = None;
     let mut fps = None;
     let mut probe = false;
     let mut hidden = false;
@@ -39,6 +43,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
         match arg.to_str() {
             Some("--help" | "-h") => return Ok(Action::Print(USAGE)),
             Some("--version" | "-V") => return Ok(Action::Print(VERSION)),
+            Some("--launcher") if launcher.is_none() => {
+                launcher = Some(PathBuf::from(
+                    args.next().ok_or("--launcher requires a directory")?,
+                ));
+            }
+            Some("--autostart") if autostart.is_none() => {
+                let value = args.next().ok_or("--autostart requires 0 or 1")?;
+                autostart = Some(match value.to_str() {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => return Err("--autostart must be 0 or 1".into()),
+                });
+            }
             Some("--game") if game.is_none() => {
                 game = Some(PathBuf::from(args.next().ok_or("--game requires a path")?));
             }
@@ -69,8 +86,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
     {
         return Err("game path is empty".into());
     }
+    if launcher
+        .as_ref()
+        .is_some_and(|path| path.as_os_str().is_empty())
+    {
+        return Err("launcher path is empty".into());
+    }
+    if autostart == Some(false) && launcher.is_none() {
+        return Err("--autostart 0 requires --launcher".into());
+    }
     Ok(Action::Run(Options {
+        launcher,
         game,
+        autostart: autostart.unwrap_or(true),
         fps: fps.unwrap_or(120),
         probe,
         args: forwarded,
@@ -85,11 +113,11 @@ pub fn hidden_requested(args: &[OsString]) -> bool {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--") => break,
-            Some("--game") => {
+            Some("--game" | "--launcher") => {
                 game = true;
                 args.next();
             }
-            Some("--fps") => {
+            Some("--fps" | "--autostart") => {
                 args.next();
             }
             Some("--hidden") => hidden = true,
@@ -185,6 +213,52 @@ mod tests {
         let options = run_options(&["--game", "g.exe", "--fps", "120", "--probe"]);
         assert_eq!(options.fps, 120);
         assert!(options.probe);
+    }
+
+    #[test]
+    fn launcher_options_and_autostart() {
+        let options = run_options(&[
+            "--launcher",
+            "C:/HoYoPlay",
+            "--autostart",
+            "0",
+            "--game",
+            "D:/Games/YuanShen.exe",
+            "--",
+            "--hidden",
+        ]);
+        assert_eq!(options.launcher, Some(PathBuf::from("C:/HoYoPlay")));
+        assert_eq!(options.game, Some(PathBuf::from("D:/Games/YuanShen.exe")));
+        assert!(!options.autostart);
+        assert_eq!(options.args, args(&["--hidden"]));
+        assert!(run_options(&["--launcher", "C:/HoYoPlay"]).autostart);
+        assert!(run_options(&["--game", "g.exe"]).autostart);
+        assert!(run_options(&[]).autostart);
+        assert!(hidden_requested(&args(&[
+            "--launcher",
+            "C:/HoYoPlay",
+            "--autostart",
+            "0",
+            "--hidden"
+        ])));
+        assert!(!hidden_requested(&args(&[
+            "--launcher",
+            "C:/HoYoPlay",
+            "--autostart",
+            "--hidden"
+        ])));
+        for input in [
+            vec!["--autostart", "0"],
+            vec!["--autostart", "2"],
+            vec!["--autostart", "true"],
+            vec!["--autostart"],
+            vec!["--autostart", "1", "--autostart", "1"],
+            vec!["--launcher"],
+            vec!["--launcher", ""],
+            vec!["--launcher", "a", "--launcher", "b"],
+        ] {
+            assert!(parse(args(&input)).is_err());
+        }
     }
 
     #[test]

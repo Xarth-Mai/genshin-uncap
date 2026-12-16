@@ -39,3 +39,8 @@ The locator signature and design research reference xiaonian233/genshin-fps-unlo
 | 34736384/genshin-fps-unlock | [dllmain.cpp](https://github.com/34736384/genshin-fps-unlock/blob/2b85d61dd06f6e11ad86fdd6bd90339f9abc58eb/UnlockerStub/dllmain.cpp), [Utils.cpp](https://github.com/34736384/genshin-fps-unlock/blob/2b85d61dd06f6e11ad86fdd6bd90339f9abc58eb/UnlockerStub/Utils.cpp) | [MIT](https://github.com/34736384/genshin-fps-unlock/blob/2b85d61dd06f6e11ad86fdd6bd90339f9abc58eb/LICENSE) |
 
 These reference licenses remain separate from this project's [MPL-2.0 license](LICENSE)
+
+## Additional v1.1.0 references
+
+- xiaonian233/genshin-fps-unlock: [7.3 locator update](https://github.com/xiaonian233/genshin-fps-unlock/commit/91bbb7035d5604849133c1ff8b394cff902be48b), MIT. Reference for the new signature; no shellcode or injection implementation imported.
+- 34736384/genshin-fps-unlock: [GameInfo.cs](https://github.com/34736384/genshin-fps-unlock/blob/501d2e73ef2e59a94473dd99c2c2f9c689f19e8a/unlockfps_nc/Model/GameInfo.cs) and [SetupForm.cs](https://github.com/34736384/genshin-fps-unlock/blob/501d2e73ef2e59a94473dd99c2c2f9c689f19e8a/unlockfps_nc/SetupForm.cs), MIT. Reference for launcher registry keys and path discovery; implemented independently in Rust.
